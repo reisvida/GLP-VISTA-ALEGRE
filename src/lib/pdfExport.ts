@@ -83,7 +83,14 @@ export function exportSaleReceiptPDF(sale: Sale, branch: BranchConfig | null) {
   doc.text(`Desconto: -${formatBRL(sale.discount)}`, 136, y);
   y += 6;
   doc.text(`Taxa de Entrega: ${formatBRL(sale.deliveryFee)}`, 136, y);
-  y += 8;
+  y += 6;
+  if ((sale.cardFeeTotal || 0) > 0) {
+    doc.text(`Taxa Máquina Cartão: -${formatBRL(sale.cardFeeTotal || 0)}`, 136, y);
+    y += 6;
+    doc.text(`Valor Líquido: ${formatBRL(sale.netTotal ?? sale.total - (sale.cardFeeTotal || 0))}`, 136, y);
+    y += 6;
+  }
+  y += 2;
   doc.setFontSize(13);
   doc.text(`TOTAL: ${formatBRL(sale.total)}`, 136, y);
 
@@ -96,7 +103,8 @@ export function exportSaleReceiptPDF(sale: Sale, branch: BranchConfig | null) {
     y += 6;
   } else {
     for (const p of sale.payments) {
-      doc.text(`- ${p.method}: ${formatBRL(p.amount)}`, 14, y);
+      const feeText = (p.cardFee || 0) > 0 ? ` (taxa máq. -${formatBRL(p.cardFee || 0)})` : '';
+      doc.text(`- ${p.method}: ${formatBRL(p.amount)}${feeText}`, 14, y);
       y += 6;
     }
   }
@@ -314,7 +322,7 @@ export function exportFullDatabaseXLS(data: FullBackupPayload) {
     },
     {
       name: 'Vendas',
-      headers: ['Pedido', 'Data_Hora', 'Cliente', 'Segmento', 'Canal', 'Vendedor', 'Itens', 'Subtotal', 'Desconto', 'Entrega', 'Total', 'Pagamento', 'Status'],
+      headers: ['Pedido', 'Data_Hora', 'Cliente', 'Segmento', 'Canal', 'Vendedor', 'Itens', 'Subtotal', 'Desconto', 'Entrega', 'Total_Bruto', 'Taxa_Cartao', 'Total_Liquido', 'Pagamento', 'Status'],
       rows: data.sales.map((s) => [
         s.saleNumber,
         formatDateTimeBR(s.createdAt),
@@ -327,6 +335,8 @@ export function exportFullDatabaseXLS(data: FullBackupPayload) {
         s.discount,
         s.deliveryFee,
         s.total,
+        s.cardFeeTotal || 0,
+        s.netTotal ?? s.total - (s.cardFeeTotal || 0),
         s.payments.map((p) => `${p.method}:${p.amount}`).join(' | ') || s.paymentStatus,
         s.status,
       ]),

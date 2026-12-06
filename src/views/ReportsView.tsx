@@ -66,13 +66,15 @@ export function ReportsView() {
       case 'VENDAS_PERIODO':
         return {
           title: 'Vendas por Período',
-          headers: ['Pedido', 'Data', 'Cliente', 'Canal', 'Total', 'Pagamento'],
+          headers: ['Pedido', 'Data', 'Cliente', 'Canal', 'Total Bruto', 'Taxa Cartão', 'Líquido', 'Pagamento'],
           rows: validSales.map((s) => [
             s.saleNumber,
             formatDateTimeBR(s.createdAt),
             s.customerName,
             s.channel,
             formatBRL(s.total),
+            formatBRL(s.cardFeeTotal || 0),
+            formatBRL(s.netTotal ?? roundMoney(s.total - (s.cardFeeTotal || 0))),
             s.paymentStatus,
           ]),
         };
@@ -215,7 +217,11 @@ export function ReportsView() {
         const cpv = validSales.reduce((a, b) => a + b.costTotal, 0);
         const desp = financialEntries
           .filter((f) => f.kind === 'PAGAR' && f.status !== 'CANCELADO')
-          .reduce((a, b) => a + b.amount + (b.cardFeeAmount || 0), 0);
+          .reduce((a, b) => a + b.amount, 0);
+        const taxasCartao = roundMoney(
+          validSales.reduce((a, b) => a + (b.cardFeeTotal || 0), 0) +
+            financialEntries.reduce((a, b) => a + (b.cardFeeAmount || 0), 0),
+        );
         return {
           title: 'Resultado Operacional',
           headers: ['Linha Contábil', 'Valor'],
@@ -225,7 +231,8 @@ export function ReportsView() {
             ['(=) Receita Líquida', formatBRL(recLiq)],
             ['(-) CPV (Custo Produtos Vendidos)', formatBRL(cpv)],
             ['(-) Despesas Operacionais', formatBRL(desp)],
-            ['(=) Resultado Operacional Estimado', formatBRL(recLiq - cpv - desp)],
+            ['(-) Taxas de Máquina Cartão / Financeiras', formatBRL(taxasCartao)],
+            ['(=) Resultado Operacional Estimado', formatBRL(recLiq - cpv - desp - taxasCartao)],
           ],
         };
       }

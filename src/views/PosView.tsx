@@ -12,7 +12,13 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useErpData } from '../contexts/ErpDataContext';
-import { formatBRL, roundMoney } from '../lib/formatters';
+import {
+  DEFAULT_CARD_MACHINE_FEE,
+  computeSaleCardFee,
+  formatBRL,
+  isCardPaymentMethod,
+  roundMoney,
+} from '../lib/formatters';
 import { exportSaleReceiptPDF } from '../lib/pdfExport';
 import { confirmSaleTx } from '../services/erpTransactions';
 import {
@@ -79,9 +85,13 @@ export function PosView({ onNavigate }: { onNavigate: (id: NavSectionId) => void
   const deliveryVal = roundMoney(Math.max(0, Number(deliveryFee || 0)));
   const total = roundMoney(subtotal - discountVal + deliveryVal);
 
+  const defaultCardFee = branch?.defaultCardFee ?? DEFAULT_CARD_MACHINE_FEE;
+
   const paidTotal = sellOnCredit
     ? 0
     : roundMoney(payments.reduce((acc, p) => acc + roundMoney(Number(p.amount) || 0), 0));
+  const cardFeeTotal = sellOnCredit ? 0 : computeSaleCardFee(payments, defaultCardFee);
+  const netTotal = roundMoney(Math.max(0, total - cardFeeTotal));
   const remaining = roundMoney(total - paidTotal);
 
   const addProductToCart = (p: Product) => {
@@ -188,10 +198,18 @@ export function PosView({ onNavigate }: { onNavigate: (id: NavSectionId) => void
       return;
     }
 
-    const effectivePayments = sellOnCredit
+    const effectivePayments: SalePaymentSplit[] = sellOnCredit
       ? []
       : payments
-          .map((p) => ({ method: p.method, amount: roundMoney(Number(p.amount) || 0) }))
+          .map((p) => {
+            const amount = roundMoney(Number(p.amount) || 0);
+            if (isCardPaymentMethod(p.method)) {
+              const fee =
+                p.cardFee !== undefined ? roundMoney(Math.max(0, Number(p.cardFee) || 0)) : defaultCardFee;
+              return { method: p.method, amount, cardFee: fee };
+            }
+            return { method: p.method, amount };
+          })
           .filter((p) => p.amount > 0);
 
     if (!sellOnCredit && effectivePayments.length === 0) {
@@ -225,6 +243,7 @@ export function PosView({ onNavigate }: { onNavigate: (id: NavSectionId) => void
           discount: discountVal,
           deliveryFee: deliveryVal,
           payments: effectivePayments,
+          defaultCardFee,
           notes,
           isDemo: false,
         },
@@ -273,6 +292,11 @@ export function PosView({ onNavigate }: { onNavigate: (id: NavSectionId) => void
               </p>
               <p className="text-xs text-[#64748B]">
                 Estoque baixado e movimentações financeiras gravadas atomicamente.
+                {(completedSale.cardFeeTotal || 0) > 0 && (
+                  <span className="ml-1 font-semibold text-[#C2570D]">
+                    Taxa cartão: -{formatBRL(completedSale.cardFeeTotal || 0)} · Líquido: {formatBRL(completedSale.netTotal ?? completedSale.total)}
+                  </span>
+                )}
               </p>
             </div>
           </div>
@@ -556,46 +580,99 @@ export function PosView({ onNavigate }: { onNavigate: (id: NavSectionId) => void
 
             {!sellOnCredit && (
               <div className="space-y-2">
-                {payments.map((p, idx) => (
-                  <div key={idx} className="flex items-center gap-2">
-                    <select
-                      value={p.method}
-                      onChange={(e) => {
-                        const next = [...payments];
-                        next[idx] = { ...next[idx], method: e.target.value as PaymentMethod };
-                        setPayments(next);
-                      }}
-                      className="flex-1 px-2.5 py-1.5 text-xs border border-[#CBD5E1] rounded-lg bg-white"
-                    >
-                      {PAYMENT_METHODS.map((pm) => (
-                        <option key={pm.value} value={pm.value}>
-                          {pm.label}
-                        </option>
-                      ))}
-                    </select>
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.01"
-                      value={p.amount}
-                      onChange={(e) => {
-                        const next = [...payments];
-                        next[idx] = { ...next[idx], amount: Number(e.target.value) };
-                        setPayments(next);
-                      }}
-                      className="w-28 px-2.5 py-1.5 text-xs border border-[#CBD5E1] rounded-lg font-mono-tabular"
-                    />
-                    {payments.length > 1 && (
-                      <button
-                        type="button"
-                        onClick={() => setPayments(payments.filter((_, i) => i !== idx))}
-                        className="p-1.5 text-[#DC3545] hover:bg-[#DC3545]/10 rounded cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    )}
+                {payments.map((p, idx) => {
+                  const isCard = isCardPaymentMethod(p.method);
+                  const currentFee = p.cardFee !== undefined ? p.cardFee : defaultCardFee;
+                  return (
+                    <div key={idx} className="space-y-1">
+                      <div className="flex items-center gap-2">
+                        <select
+                          value={p.method}
+                          onChange={(e) => {
+                            const newMethod = e.target.value as PaymentMethod;
+                            const next = [...payments];
+                            next[idx] = isCardPaymentMethod(newMethod)
+                              ? {
+                                  ...next[idx],
+                                  method: newMethod,
+                                  cardFee: isCardPaymentMethod(next[idx].method)
+                                    ? next[idx].cardFee ?? defaultCardFee
+                                    : defaultCardFee,
+                                }
+                              : { method: newMethod, amount: next[idx].amount };
+                            setPayments(next);
+                          }}
+                          className="flex-1 px-2.5 py-1.5 text-xs border border-[#CBD5E1] rounded-lg bg-white"
+                        >
+                          {PAYMENT_METHODS.map((pm) => (
+                            <option key={pm.value} value={pm.value}>
+                              {pm.label}
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={p.amount}
+                          onChange={(e) => {
+                            const next = [...payments];
+                            next[idx] = { ...next[idx], amount: Number(e.target.value) };
+                            setPayments(next);
+                          }}
+                          className="w-28 px-2.5 py-1.5 text-xs border border-[#CBD5E1] rounded-lg font-mono-tabular"
+                        />
+                        {payments.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => setPayments(payments.filter((_, i) => i !== idx))}
+                            className="p-1.5 text-[#DC3545] hover:bg-[#DC3545]/10 rounded cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                      {isCard && (
+                        <div className="flex items-center justify-between gap-2 pl-2 pr-1 py-1 bg-[#F47721]/10 border border-[#F47721]/25 rounded-md text-[11px]">
+                          <span className="text-[#9A3412] font-medium">
+                            Taxa máquina cartão (apenas cartão):
+                          </span>
+                          <div className="flex items-center gap-1">
+                            <span className="text-[#9A3412]">-R$</span>
+                            <input
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              value={currentFee}
+                              onChange={(e) => {
+                                const next = [...payments];
+                                next[idx] = {
+                                  ...next[idx],
+                                  cardFee: Math.max(0, Number(e.target.value) || 0),
+                                };
+                                setPayments(next);
+                              }}
+                              className="w-16 px-1.5 py-0.5 text-right text-[11px] font-mono-tabular font-semibold border border-[#F47721]/40 rounded bg-white text-[#10243A]"
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+
+                {cardFeeTotal > 0 && (
+                  <div className="p-2.5 rounded-lg bg-[#FFF7ED] border border-[#FDBA74] text-xs space-y-1">
+                    <div className="flex justify-between text-[#9A3412]">
+                      <span>Desconto Taxa Máquina (Cartão)</span>
+                      <span className="font-mono-tabular font-semibold">-{formatBRL(cardFeeTotal)}</span>
+                    </div>
+                    <div className="flex justify-between text-[#10243A] font-bold">
+                      <span>Valor Líquido da Venda</span>
+                      <span className="font-mono-tabular text-[#16A36A]">{formatBRL(netTotal)}</span>
+                    </div>
                   </div>
-                ))}
+                )}
 
                 <div className="flex items-center justify-between text-xs pt-1">
                   <div className="flex gap-2">

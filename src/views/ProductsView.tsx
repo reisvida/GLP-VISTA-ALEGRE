@@ -160,10 +160,16 @@ export function ProductsView() {
             unit: form.unit,
             status: form.status,
             isCylinderControlled: form.isCylinderControlled,
+            fullQty: Number(form.fullQty),
+            emptyQty: Number(form.emptyQty),
+            damagedQty: Number(form.damagedQty),
+            maintenanceQty: Number(form.maintenanceQty),
+            withCustomersQty: Number(form.withCustomersQty),
+            withSuppliersQty: Number(form.withSuppliersQty),
             depotOwnedQty: Number(form.depotOwnedQty),
             thirdPartyQty: Number(form.thirdPartyQty),
           },
-          form.reason || 'Atualização cadastral',
+          form.reason || 'Atualização cadastral e de saldo',
         );
       } else {
         await createProductTx(
@@ -505,57 +511,107 @@ export function ProductsView() {
                 Produto controlado por vasilhame (GLP retornável)
               </label>
 
-              {!editing ? (
-                <div className="p-4 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg space-y-3">
-                  <p className="text-xs font-semibold text-[#10243A]">Saldos Iniciais (geram movimentação auditável)</p>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                    <div>
-                      <label className="block text-[11px] text-[#64748B] mb-1">Cheios / Disp.</label>
-                      <input
-                        type="number"
-                        min="0"
-                        value={form.fullQty}
-                        onChange={(e) => setForm({ ...form, fullQty: e.target.value })}
-                        className="w-full px-2.5 py-1.5 text-sm border border-[#CBD5E1] rounded-md bg-white font-mono-tabular"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] text-[#64748B] mb-1">Vazios</label>
-                      <input
-                        type="number"
-                        min="0"
-                        value={form.emptyQty}
-                        onChange={(e) => setForm({ ...form, emptyQty: e.target.value })}
-                        className="w-full px-2.5 py-1.5 text-sm border border-[#CBD5E1] rounded-md bg-white font-mono-tabular"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] text-[#64748B] mb-1">Próprios Depósito</label>
-                      <input
-                        type="number"
-                        min="0"
-                        value={form.depotOwnedQty}
-                        onChange={(e) => setForm({ ...form, depotOwnedQty: e.target.value })}
-                        className="w-full px-2.5 py-1.5 text-sm border border-[#CBD5E1] rounded-md bg-white font-mono-tabular"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] text-[#64748B] mb-1">De Terceiros</label>
-                      <input
-                        type="number"
-                        min="0"
-                        value={form.thirdPartyQty}
-                        onChange={(e) => setForm({ ...form, thirdPartyQty: e.target.value })}
-                        className="w-full px-2.5 py-1.5 text-sm border border-[#CBD5E1] rounded-md bg-white font-mono-tabular"
-                      />
-                    </div>
+              <div className="p-4 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg space-y-3">
+                <p className="text-xs font-semibold text-[#10243A]">
+                  {editing
+                    ? 'Saldos de Estoque (alterações geram movimentação automática no Estoque)'
+                    : 'Saldos Iniciais (geram movimentação auditável)'}
+                </p>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div>
+                    <label className="block text-[11px] text-[#64748B] mb-1">Cheios / Disp.</label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={form.fullQty}
+                      onChange={(e) => setForm({ ...form, fullQty: e.target.value })}
+                      className="w-full px-2.5 py-1.5 text-sm border border-[#CBD5E1] rounded-md bg-white font-mono-tabular"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-[#64748B] mb-1">Vazios</label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={form.emptyQty}
+                      onChange={(e) => setForm({ ...form, emptyQty: e.target.value })}
+                      className="w-full px-2.5 py-1.5 text-sm border border-[#CBD5E1] rounded-md bg-white font-mono-tabular"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-[#64748B] mb-1">Com Clientes</label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={form.withCustomersQty}
+                      onChange={(e) => setForm({ ...form, withCustomersQty: e.target.value })}
+                      className="w-full px-2.5 py-1.5 text-sm border border-[#CBD5E1] rounded-md bg-white font-mono-tabular"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-[#64748B] mb-1">Com Fornecedores</label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={form.withSuppliersQty}
+                      onChange={(e) => setForm({ ...form, withSuppliersQty: e.target.value })}
+                      className="w-full px-2.5 py-1.5 text-sm border border-[#CBD5E1] rounded-md bg-white font-mono-tabular"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-[#64748B] mb-1">Danificados</label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={form.damagedQty}
+                      onChange={(e) => setForm({ ...form, damagedQty: e.target.value })}
+                      className="w-full px-2.5 py-1.5 text-sm border border-[#CBD5E1] rounded-md bg-white font-mono-tabular"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-[#64748B] mb-1">Manutenção</label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={form.maintenanceQty}
+                      onChange={(e) => setForm({ ...form, maintenanceQty: e.target.value })}
+                      className="w-full px-2.5 py-1.5 text-sm border border-[#CBD5E1] rounded-md bg-white font-mono-tabular"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-[#64748B] mb-1">Próprios Depósito</label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={form.depotOwnedQty}
+                      onChange={(e) => setForm({ ...form, depotOwnedQty: e.target.value })}
+                      className="w-full px-2.5 py-1.5 text-sm border border-[#CBD5E1] rounded-md bg-white font-mono-tabular"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-[#64748B] mb-1">De Terceiros</label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={form.thirdPartyQty}
+                      onChange={(e) => setForm({ ...form, thirdPartyQty: e.target.value })}
+                      className="w-full px-2.5 py-1.5 text-sm border border-[#CBD5E1] rounded-md bg-white font-mono-tabular"
+                    />
                   </div>
                 </div>
-              ) : (
-                <div className="p-3 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg text-xs text-[#475569]">
-                  Saldos de cheios, vazios e comodato só podem ser alterados através de movimentações auditáveis ou inventário no módulo de Estoque.
-                </div>
-              )}
+                {editing && (
+                  <div>
+                    <label className="block text-[11px] text-[#64748B] mb-1">Motivo da alteração</label>
+                    <input
+                      type="text"
+                      minLength={3}
+                      value={form.reason}
+                      onChange={(e) => setForm({ ...form, reason: e.target.value })}
+                      className="w-full px-2.5 py-1.5 text-xs border border-[#CBD5E1] rounded-md bg-white"
+                    />
+                  </div>
+                )}
+              </div>
 
               <div className="flex justify-end gap-2 pt-4 border-t border-[#E2E8F0]">
                 <button

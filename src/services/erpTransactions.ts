@@ -1,5 +1,6 @@
 import {
   collection,
+  deleteField,
   doc,
   getDocs,
   query,
@@ -11,7 +12,13 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
-import { generateDocId, roundMoney } from '../lib/formatters';
+import {
+  computeSaleCardFee,
+  DEFAULT_CARD_MACHINE_FEE,
+  generateDocId,
+  isCardPaymentMethod,
+  roundMoney,
+} from '../lib/formatters';
 import {
   BranchConfig,
   CashRegister,
@@ -81,6 +88,7 @@ export async function initializeBranchIfMissing(actor: ActorContext): Promise<vo
           defaultCfop: '5656',
           defaultCest: '06.011.00',
           defaultCsosn: '500',
+          defaultCardFee: DEFAULT_CARD_MACHINE_FEE,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
@@ -135,6 +143,10 @@ export async function updateBranchConfig(
         defaultCfop: data.defaultCfop ?? snap.data().defaultCfop,
         defaultCest: data.defaultCest ?? snap.data().defaultCest,
         defaultCsosn: data.defaultCsosn ?? snap.data().defaultCsosn,
+        defaultCardFee:
+          data.defaultCardFee !== undefined
+            ? roundMoney(Math.max(0, data.defaultCardFee))
+            : snap.data().defaultCardFee,
         updatedAt: serverTimestamp(),
       });
       tx.update(branchRef, payload);
@@ -302,30 +314,98 @@ export async function updateProductDetailsTx(
   updates: Partial<CreateProductInput> & { status?: 'ATIVO' | 'INATIVO' },
   reason: string,
 ): Promise<void> {
+  const cleanReason = reason.trim() || 'Atualização cadastral e de saldo';
+  if (cleanReason.length < 3) {
+    throw new Error('Informe um motivo com pelo menos 3 caracteres.');
+  }
+  if (updates.name !== undefined && updates.name.trim().length < 2) {
+    throw new Error('O nome do produto deve ter pelo menos 2 caracteres.');
+  }
+  if (updates.sku !== undefined && updates.sku.trim().length < 1) {
+    throw new Error('Informe o SKU do produto.');
+  }
+  if (updates.costPrice !== undefined && (!Number.isFinite(updates.costPrice) || updates.costPrice < 0)) {
+    throw new Error('O preço de custo não pode ser negativo.');
+  }
+  if (updates.salePrice !== undefined && (!Number.isFinite(updates.salePrice) || updates.salePrice < 0)) {
+    throw new Error('O preço de venda não pode ser negativo.');
+  }
+
   const productRef = doc(db, 'products', productId);
   try {
     await runTransaction(db, async (tx) => {
       const snap = await tx.get(productRef);
       if (!snap.exists()) throw new Error('Produto não encontrado.');
       const prev = snap.data() as Product;
+
+      const nextCylinderControlled = updates.isCylinderControlled ?? prev.isCylinderControlled;
+      const nextFullQty = updates.fullQty !== undefined ? Math.max(0, Math.floor(updates.fullQty)) : prev.fullQty;
+      const nextEmptyQty = updates.emptyQty !== undefined ? Math.max(0, Math.floor(updates.emptyQty)) : prev.emptyQty;
+      const nextDamagedQty = updates.damagedQty !== undefined ? Math.max(0, Math.floor(updates.damagedQty)) : prev.damagedQty;
+      const nextMaintenanceQty = updates.maintenanceQty !== undefined ? Math.max(0, Math.floor(updates.maintenanceQty)) : prev.maintenanceQty;
+      const nextWithCustomersQty = updates.withCustomersQty !== undefined ? Math.max(0, Math.floor(updates.withCustomersQty)) : prev.withCustomersQty;
+      const nextWithSuppliersQty = updates.withSuppliersQty !== undefined ? Math.max(0, Math.floor(updates.withSuppliersQty)) : prev.withSuppliersQty;
+      const nextDepotOwnedQty = updates.depotOwnedQty !== undefined ? Math.max(0, Math.floor(updates.depotOwnedQty)) : prev.depotOwnedQty;
+      const nextThirdPartyQty = updates.thirdPartyQty !== undefined ? Math.max(0, Math.floor(updates.thirdPartyQty)) : prev.thirdPartyQty;
+      const nextName = updates.name?.trim() ?? prev.name;
+
       tx.update(
         productRef,
         cleanOptional({
-          name: updates.name?.trim() ?? prev.name,
+          name: nextName,
           sku: updates.sku?.trim().toUpperCase() ?? prev.sku,
           barcode: updates.barcode !== undefined ? updates.barcode.trim() : prev.barcode,
           category: updates.category ?? prev.category,
           costPrice: updates.costPrice !== undefined ? roundMoney(updates.costPrice) : prev.costPrice,
           salePrice: updates.salePrice !== undefined ? roundMoney(updates.salePrice) : prev.salePrice,
           minStock: updates.minStock !== undefined ? Math.max(0, Math.floor(updates.minStock)) : prev.minStock,
-          unit: updates.unit ?? prev.unit,
+          unit: updates.unit?.trim() || prev.unit,
           status: updates.status ?? prev.status,
-          isCylinderControlled: updates.isCylinderControlled ?? prev.isCylinderControlled,
-          depotOwnedQty: updates.depotOwnedQty !== undefined ? Math.max(0, Math.floor(updates.depotOwnedQty)) : prev.depotOwnedQty,
-          thirdPartyQty: updates.thirdPartyQty !== undefined ? Math.max(0, Math.floor(updates.thirdPartyQty)) : prev.thirdPartyQty,
+          isCylinderControlled: nextCylinderControlled,
+          fullQty: nextFullQty,
+          emptyQty: nextEmptyQty,
+          damagedQty: nextDamagedQty,
+          maintenanceQty: nextMaintenanceQty,
+          withCustomersQty: nextWithCustomersQty,
+          withSuppliersQty: nextWithSuppliersQty,
+          depotOwnedQty: nextDepotOwnedQty,
+          thirdPartyQty: nextThirdPartyQty,
           updatedAt: serverTimestamp(),
         }),
       );
+
+      const trackedBalances: { state: ContainerState; prevVal: number; nextVal: number }[] = [
+        { state: nextCylinderControlled ? 'CHEIO' : 'UNITARIO', prevVal: prev.fullQty, nextVal: nextFullQty },
+        { state: 'VAZIO', prevVal: prev.emptyQty, nextVal: nextEmptyQty },
+        { state: 'DANIFICADO', prevVal: prev.damagedQty, nextVal: nextDamagedQty },
+        { state: 'MANUTENCAO', prevVal: prev.maintenanceQty, nextVal: nextMaintenanceQty },
+        { state: 'COM_CLIENTE', prevVal: prev.withCustomersQty, nextVal: nextWithCustomersQty },
+        { state: 'COM_FORNECEDOR', prevVal: prev.withSuppliersQty, nextVal: nextWithSuppliersQty },
+      ];
+
+      for (const item of trackedBalances) {
+        const diff = item.nextVal - item.prevVal;
+        if (diff !== 0) {
+          const movId = generateDocId('mov');
+          tx.set(doc(db, 'stock_movements', movId), {
+            id: movId,
+            branchId: DEFAULT_BRANCH_ID,
+            productId,
+            productName: nextName.slice(0, 120),
+            movementType: 'AJUSTE',
+            containerState: item.state,
+            quantity: Math.abs(diff),
+            origin: diff > 0 ? 'Edição Direta de Estoque' : 'Depósito Vista Alegre Gás',
+            destination: diff > 0 ? 'Depósito Vista Alegre Gás' : 'Edição Direta de Estoque',
+            reason: `${cleanReason} (Saldo ${item.prevVal} -> ${item.nextVal})`.slice(0, 240),
+            userId: actor.uid,
+            userName: actor.name,
+            isDemo: prev.isDemo,
+            createdAt: serverTimestamp(),
+          });
+        }
+      }
+
       const logId = generateDocId('audit');
       tx.set(doc(db, 'audit_logs', logId), {
         id: logId,
@@ -336,15 +416,56 @@ export async function updateProductDetailsTx(
         operation: 'UPDATE_PRODUCT',
         tableName: 'products',
         recordId: productId,
-        beforeSummary: `Preço: ${prev.salePrice} · Custo: ${prev.costPrice} · Status: ${prev.status}`,
-        afterSummary: `Preço: ${updates.salePrice ?? prev.salePrice} · Status: ${updates.status ?? prev.status}`,
-        reason,
+        beforeSummary: `Preço: ${prev.salePrice} · Custo: ${prev.costPrice} · Cheios: ${prev.fullQty} · Vazios: ${prev.emptyQty}`,
+        afterSummary: `Preço: ${updates.salePrice ?? prev.salePrice} · Custo: ${updates.costPrice ?? prev.costPrice} · Cheios: ${nextFullQty} · Vazios: ${nextEmptyQty}`,
+        reason: cleanReason.slice(0, 240),
         createdAt: serverTimestamp(),
       });
     });
   } catch (error) {
+    if (error instanceof Error && !error.message.startsWith('{')) throw error;
     handleFirestoreError(error, OperationType.UPDATE, `products/${productId}`);
   }
+}
+
+export interface DirectStockEditInput {
+  productId: string;
+  fullQty: number;
+  emptyQty: number;
+  damagedQty: number;
+  maintenanceQty: number;
+  withCustomersQty: number;
+  withSuppliersQty: number;
+  depotOwnedQty: number;
+  thirdPartyQty: number;
+  minStock: number;
+  costPrice: number;
+  salePrice: number;
+  reason: string;
+}
+
+export async function adjustProductBalancesTx(
+  actor: ActorContext,
+  input: DirectStockEditInput,
+): Promise<void> {
+  return updateProductDetailsTx(
+    actor,
+    input.productId,
+    {
+      fullQty: input.fullQty,
+      emptyQty: input.emptyQty,
+      damagedQty: input.damagedQty,
+      maintenanceQty: input.maintenanceQty,
+      withCustomersQty: input.withCustomersQty,
+      withSuppliersQty: input.withSuppliersQty,
+      depotOwnedQty: input.depotOwnedQty,
+      thirdPartyQty: input.thirdPartyQty,
+      minStock: input.minStock,
+      costPrice: input.costPrice,
+      salePrice: input.salePrice,
+    },
+    input.reason.trim() || 'Ajuste direto de estoque',
+  );
 }
 
 export interface StockAdjustmentInput {
@@ -762,6 +883,7 @@ export interface ConfirmSaleInput {
   discount: number;
   deliveryFee: number;
   payments: SalePaymentSplit[];
+  defaultCardFee?: number;
   notes?: string;
   isDemo?: boolean;
 }
@@ -778,7 +900,23 @@ export async function confirmSaleTx(actor: ActorContext, input: ConfirmSaleInput
   const deliveryFee = roundMoney(Math.max(0, input.deliveryFee));
   const total = roundMoney(subtotal - discount + deliveryFee);
   const costTotal = roundMoney(input.items.reduce((acc, item) => acc + roundMoney(item.unitCost * item.quantity), 0));
-  const paidAmount = roundMoney(input.payments.reduce((acc, p) => acc + roundMoney(p.amount), 0));
+
+  const fallbackCardFee = roundMoney(Math.max(0, input.defaultCardFee ?? DEFAULT_CARD_MACHINE_FEE));
+  const normalizedPayments: SalePaymentSplit[] = input.payments
+    .filter((p) => (Number(p.amount) || 0) > 0)
+    .map((p) => {
+      const amount = roundMoney(Number(p.amount) || 0);
+      if (isCardPaymentMethod(p.method)) {
+        const fee =
+          p.cardFee !== undefined ? roundMoney(Math.max(0, Number(p.cardFee) || 0)) : fallbackCardFee;
+        return { method: p.method, amount, cardFee: fee };
+      }
+      return { method: p.method, amount };
+    });
+
+  const paidAmount = roundMoney(normalizedPayments.reduce((acc, p) => acc + p.amount, 0));
+  const cardFeeTotal = computeSaleCardFee(normalizedPayments, fallbackCardFee);
+  const netTotal = roundMoney(Math.max(0, total - cardFeeTotal));
 
   if (paidAmount > roundMoney(total + 0.01)) {
     throw new Error('A soma dos pagamentos não pode ultrapassar o valor total da venda.');
@@ -894,8 +1032,10 @@ export async function confirmSaleTx(actor: ActorContext, input: ConfirmSaleInput
         discount,
         deliveryFee,
         total,
+        cardFeeTotal,
+        netTotal,
         costTotal,
-        payments: input.payments,
+        payments: normalizedPayments,
         paymentStatus,
         status: 'CONFIRMADA' as const,
         notes: input.notes?.trim(),
@@ -907,12 +1047,16 @@ export async function confirmSaleTx(actor: ActorContext, input: ConfirmSaleInput
 
       if (registerRef && registerData && paidAmount > 0) {
         let cashInDelta = 0;
-        for (const split of input.payments) {
+        for (const split of normalizedPayments) {
           if (split.amount <= 0) continue;
           if (split.method === 'DINHEIRO') {
             cashInDelta = roundMoney(cashInDelta + split.amount);
           }
           const cmId = generateDocId('cxm');
+          const feeInfo =
+            split.cardFee && split.cardFee > 0
+              ? ` [Taxa máq. -R$ ${split.cardFee.toFixed(2)} · Líq. R$ ${roundMoney(Math.max(0, split.amount - split.cardFee)).toFixed(2)}]`
+              : '';
           tx.set(doc(db, 'cash_movements', cmId), {
             id: cmId,
             branchId: DEFAULT_BRANCH_ID,
@@ -920,7 +1064,7 @@ export async function confirmSaleTx(actor: ActorContext, input: ConfirmSaleInput
             type: 'ENTRADA',
             paymentMethod: split.method,
             amount: roundMoney(split.amount),
-            description: `Recebimento venda ${saleNumber} (${input.customerName})`,
+            description: `Recebimento venda ${saleNumber} (${input.customerName})${feeInfo}`.slice(0, 240),
             referenceId: saleId,
             userId: actor.uid,
             userName: actor.name,
@@ -1015,7 +1159,7 @@ export async function confirmSaleTx(actor: ActorContext, input: ConfirmSaleInput
         operation: 'CREATE_SALE',
         tableName: 'sales',
         recordId: saleId,
-        afterSummary: `${saleNumber} · ${input.customerName} · Total R$ ${total.toFixed(2)} (${paymentStatus})`,
+        afterSummary: `${saleNumber} · ${input.customerName} · Total R$ ${total.toFixed(2)}${cardFeeTotal > 0 ? ` · Taxa cartão R$ ${cardFeeTotal.toFixed(2)}` : ''} (${paymentStatus})`,
         reason: `Venda confirmada via ${input.channel}`,
         createdAt: serverTimestamp(),
       });
@@ -1379,6 +1523,9 @@ export async function createSupplierTx(
   actor: ActorContext,
   input: { name: string; cnpj: string; phone: string; email?: string; address?: string; contactName?: string; isDemo?: boolean },
 ): Promise<string> {
+  if (input.name.trim().length < 2) throw new Error('Informe o nome ou razão social do fornecedor.');
+  if (input.cnpj.trim().length < 8) throw new Error('Informe um CNPJ/CPF válido.');
+  if (input.phone.trim().length < 6) throw new Error('Informe um telefone válido.');
   const supplierId = generateDocId('for');
   try {
     await setDoc(
@@ -1400,7 +1547,62 @@ export async function createSupplierTx(
     );
     return supplierId;
   } catch (error) {
+    if (error instanceof Error && !error.message.startsWith('{')) throw error;
     handleFirestoreError(error, OperationType.CREATE, `suppliers/${supplierId}`);
+  }
+}
+
+export async function updateSupplierTx(
+  actor: ActorContext,
+  supplierId: string,
+  input: {
+    name: string;
+    cnpj: string;
+    phone: string;
+    email?: string;
+    address?: string;
+    contactName?: string;
+    active?: boolean;
+  },
+): Promise<void> {
+  if (input.name.trim().length < 2) throw new Error('Informe o nome ou razão social do fornecedor.');
+  if (input.cnpj.trim().length < 8) throw new Error('Informe um CNPJ/CPF válido.');
+  if (input.phone.trim().length < 6) throw new Error('Informe um telefone válido.');
+  const supRef = doc(db, 'suppliers', supplierId);
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(supRef);
+      if (!snap.exists()) throw new Error('Fornecedor não encontrado.');
+      const prev = snap.data() as { name: string; active: boolean };
+      tx.update(supRef, {
+        name: input.name.trim(),
+        cnpj: input.cnpj.trim(),
+        phone: input.phone.trim(),
+        email: (input.email ?? '').trim(),
+        address: (input.address ?? '').trim(),
+        contactName: (input.contactName ?? '').trim(),
+        active: input.active ?? prev.active,
+        updatedAt: serverTimestamp(),
+      });
+      const logId = generateDocId('audit');
+      tx.set(doc(db, 'audit_logs', logId), {
+        id: logId,
+        branchId: DEFAULT_BRANCH_ID,
+        userId: actor.uid,
+        userName: actor.name,
+        userRole: actor.role,
+        operation: 'UPDATE_SUPPLIER',
+        tableName: 'suppliers',
+        recordId: supplierId,
+        beforeSummary: prev.name,
+        afterSummary: input.name.trim(),
+        reason: 'Atualização cadastral de fornecedor',
+        createdAt: serverTimestamp(),
+      });
+    });
+  } catch (error) {
+    if (error instanceof Error && !error.message.startsWith('{')) throw error;
+    handleFirestoreError(error, OperationType.UPDATE, `suppliers/${supplierId}`);
   }
 }
 
@@ -1580,6 +1782,228 @@ export async function receivePurchaseTx(
   }
 }
 
+export interface BatchProductEntryItem {
+  productId: string;
+  quantity: number;
+  unitCost: number;
+  returnEmptyQty: number;
+}
+
+export interface BatchProductEntryInput {
+  items: BatchProductEntryItem[];
+  origin: string;
+  supplierId?: string;
+  supplierName?: string;
+  invoiceNumber?: string;
+  reason: string;
+  generatePayable: boolean;
+  dueDate?: string;
+}
+
+export async function registerBatchProductEntryTx(
+  actor: ActorContext,
+  input: BatchProductEntryInput,
+): Promise<void> {
+  const validItems = input.items.filter((i) => Math.floor(i.quantity) > 0);
+  if (validItems.length === 0) {
+    throw new Error('Informe a quantidade de entrada para pelo menos um produto.');
+  }
+  const cleanOrigin = input.origin.trim() || input.supplierName?.trim() || 'Distribuidora / Carga';
+  const cleanReason = input.reason.trim();
+  if (cleanReason.length < 3) {
+    throw new Error('Informe uma observação ou justificativa para a entrada de produto.');
+  }
+
+  const canUpdateCost = ['OWNER', 'MANAGER', 'STOCK'].includes(actor.role);
+  const canCreatePurchase = canUpdateCost && Boolean(input.supplierId && input.supplierName);
+  const purchaseId = canCreatePurchase ? generateDocId('cmp') : null;
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const uniqueIds = Array.from(new Set(validItems.map((i) => i.productId)));
+      const snaps = await Promise.all(uniqueIds.map((pid) => tx.get(doc(db, 'products', pid))));
+      const prodMap = new Map<string, Product>();
+      for (const s of snaps) {
+        if (!s.exists()) throw new Error('Um dos produtos selecionados não foi encontrado.');
+        prodMap.set(s.id, s.data() as Product);
+      }
+
+      if (canCreatePurchase && input.supplierId) {
+        const supSnap = await tx.get(doc(db, 'suppliers', input.supplierId));
+        if (!supSnap.exists()) {
+          throw new Error('Fornecedor selecionado não encontrado.');
+        }
+      }
+
+      const aggregated = new Map<
+        string,
+        { addFull: number; returnEmpty: number; totalCost: number; unitCost: number }
+      >();
+      for (const item of validItems) {
+        const qty = Math.floor(item.quantity);
+        const retEmpty = Math.max(0, Math.floor(item.returnEmptyQty || 0));
+        const unitCost = roundMoney(Math.max(0, Number(item.unitCost) || 0));
+        const prev = aggregated.get(item.productId) ?? {
+          addFull: 0,
+          returnEmpty: 0,
+          totalCost: 0,
+          unitCost,
+        };
+        prev.addFull += qty;
+        prev.returnEmpty += retEmpty;
+        prev.totalCost = roundMoney(prev.totalCost + roundMoney(qty * unitCost));
+        prev.unitCost = unitCost;
+        aggregated.set(item.productId, prev);
+      }
+
+      for (const [pid, agg] of aggregated.entries()) {
+        const prod = prodMap.get(pid)!;
+        if (agg.returnEmpty > prod.emptyQty) {
+          throw new Error(
+            `Cascos vazios insuficientes para ${prod.name}: disponível ${prod.emptyQty}, retorno informado ${agg.returnEmpty}.`,
+          );
+        }
+      }
+
+      let grandTotalCost = 0;
+      const purchaseItems: PurchaseItem[] = [];
+      const summaryParts: string[] = [];
+
+      for (const [pid, agg] of aggregated.entries()) {
+        const prod = prodMap.get(pid)!;
+        const nextFull = prod.fullQty + agg.addFull;
+        const nextEmpty = Math.max(0, prod.emptyQty - agg.returnEmpty);
+        const weightedCost =
+          nextFull > 0 && agg.totalCost > 0
+            ? roundMoney((prod.fullQty * prod.costPrice + agg.totalCost) / nextFull)
+            : prod.costPrice;
+
+        const productUpdate: Record<string, unknown> = {
+          fullQty: nextFull,
+          emptyQty: nextEmpty,
+          updatedAt: serverTimestamp(),
+        };
+        if (canUpdateCost && agg.totalCost > 0) {
+          productUpdate.costPrice = weightedCost;
+        }
+        tx.update(doc(db, 'products', pid), productUpdate);
+
+        const nfTag = input.invoiceNumber?.trim() ? ` · NF ${input.invoiceNumber.trim()}` : '';
+        const movId = generateDocId('mov');
+        tx.set(doc(db, 'stock_movements', movId), {
+          id: movId,
+          branchId: DEFAULT_BRANCH_ID,
+          productId: prod.id,
+          productName: prod.name,
+          movementType: 'ENTRADA',
+          containerState: prod.isCylinderControlled ? 'CHEIO' : 'UNITARIO',
+          quantity: agg.addFull,
+          origin: cleanOrigin.slice(0, 120),
+          destination: 'Depósito Vista Alegre Gás',
+          reason: `Entrada de produto${nfTag}: ${cleanReason} (Cheio ${prod.fullQty} -> ${nextFull})`.slice(0, 240),
+          userId: actor.uid,
+          userName: actor.name,
+          referenceId: purchaseId ?? undefined,
+          isDemo: prod.isDemo,
+          createdAt: serverTimestamp(),
+        });
+
+        if (agg.returnEmpty > 0) {
+          const retMovId = generateDocId('mov');
+          tx.set(doc(db, 'stock_movements', retMovId), {
+            id: retMovId,
+            branchId: DEFAULT_BRANCH_ID,
+            productId: prod.id,
+            productName: prod.name,
+            movementType: 'TROCA_VASILHAME',
+            containerState: 'VAZIO',
+            quantity: agg.returnEmpty,
+            origin: 'Depósito Vista Alegre Gás',
+            destination: cleanOrigin.slice(0, 120),
+            reason: `Retorno de casco vazio na carga de entrada${nfTag} (Vazio ${prod.emptyQty} -> ${nextEmpty})`.slice(0, 240),
+            userId: actor.uid,
+            userName: actor.name,
+            referenceId: movId,
+            isDemo: prod.isDemo,
+            createdAt: serverTimestamp(),
+          });
+        }
+
+        grandTotalCost = roundMoney(grandTotalCost + agg.totalCost);
+        purchaseItems.push({
+          productId: prod.id,
+          productName: prod.name,
+          quantity: agg.addFull,
+          unitCost: agg.unitCost || prod.costPrice,
+          totalCost: agg.totalCost > 0 ? agg.totalCost : roundMoney(agg.addFull * prod.costPrice),
+        });
+        summaryParts.push(`+${agg.addFull} ${prod.name}`);
+      }
+
+      if (purchaseId && input.supplierId && input.supplierName) {
+        tx.set(
+          doc(db, 'purchases', purchaseId),
+          cleanOptional({
+            id: purchaseId,
+            branchId: DEFAULT_BRANCH_ID,
+            supplierId: input.supplierId,
+            supplierName: input.supplierName,
+            invoiceNumber: input.invoiceNumber?.trim(),
+            status: 'RECEBIDA',
+            items: purchaseItems,
+            totalAmount: grandTotalCost > 0 ? grandTotalCost : roundMoney(purchaseItems.reduce((a, b) => a + b.totalCost, 0)),
+            notes: cleanReason.slice(0, 300),
+            createdBy: actor.uid,
+            receivedBy: actor.uid,
+            receivedAt: new Date().toISOString(),
+            isDemo: false,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }),
+        );
+      }
+
+      if (input.generatePayable && grandTotalCost > 0) {
+        const finId = generateDocId('fin');
+        tx.set(doc(db, 'financial_entries', finId), {
+          id: finId,
+          branchId: DEFAULT_BRANCH_ID,
+          kind: 'PAGAR',
+          category: 'FORNECEDOR',
+          description: `Entrada de Produto · ${cleanOrigin}${input.invoiceNumber?.trim() ? ` · NF ${input.invoiceNumber.trim()}` : ''}`.slice(0, 220),
+          counterpartyName: cleanOrigin.slice(0, 140),
+          referenceId: purchaseId ?? validItems[0].productId,
+          amount: grandTotalCost,
+          dueDate: input.dueDate || new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10),
+          status: 'PENDENTE',
+          createdBy: actor.uid,
+          isDemo: false,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      const logId = generateDocId('audit');
+      tx.set(doc(db, 'audit_logs', logId), {
+        id: logId,
+        branchId: DEFAULT_BRANCH_ID,
+        userId: actor.uid,
+        userName: actor.name,
+        userRole: actor.role,
+        operation: 'BATCH_PRODUCT_ENTRY',
+        tableName: 'products',
+        recordId: validItems[0].productId,
+        afterSummary: `${cleanOrigin} · ${summaryParts.join(', ')}`.slice(0, 400),
+        reason: cleanReason.slice(0, 240),
+        createdAt: serverTimestamp(),
+      });
+    });
+  } catch (error) {
+    if (error instanceof Error && !error.message.startsWith('{')) throw error;
+    handleFirestoreError(error, OperationType.WRITE, 'stock_movements');
+  }
+}
+
 export async function createFinancialEntryTx(
   actor: ActorContext,
   input: {
@@ -1593,31 +2017,186 @@ export async function createFinancialEntryTx(
     isDemo?: boolean;
   },
 ): Promise<string> {
-  if (input.amount <= 0) throw new Error('Valor deve ser maior que zero.');
+  if (input.description.trim().length < 3) {
+    throw new Error('A descrição deve ter pelo menos 3 caracteres.');
+  }
+  if (input.counterpartyName.trim().length < 2) {
+    throw new Error('Informe o fornecedor ou cliente (mínimo 2 caracteres).');
+  }
+  if (!Number.isFinite(input.amount) || input.amount <= 0) {
+    throw new Error('O valor do lançamento deve ser maior que zero.');
+  }
+  if (!input.dueDate || input.dueDate.trim().length < 8) {
+    throw new Error('Informe uma data de vencimento válida.');
+  }
+
   const finId = generateDocId('fin');
   try {
-    await setDoc(
-      doc(db, 'financial_entries', finId),
-      cleanOptional({
-        id: finId,
+    await runTransaction(db, async (tx) => {
+      tx.set(
+        doc(db, 'financial_entries', finId),
+        cleanOptional({
+          id: finId,
+          branchId: DEFAULT_BRANCH_ID,
+          kind: input.kind,
+          category: input.category,
+          description: input.description.trim().slice(0, 220),
+          counterpartyName: input.counterpartyName.trim().slice(0, 140),
+          amount: roundMoney(input.amount),
+          dueDate: input.dueDate.trim(),
+          status: 'PENDENTE',
+          cardFeeAmount: input.cardFeeAmount ? roundMoney(Math.max(0, input.cardFeeAmount)) : undefined,
+          createdBy: actor.uid,
+          isDemo: Boolean(input.isDemo),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      const logId = generateDocId('audit');
+      tx.set(doc(db, 'audit_logs', logId), {
+        id: logId,
         branchId: DEFAULT_BRANCH_ID,
-        kind: input.kind,
-        category: input.category,
-        description: input.description.trim(),
-        counterpartyName: input.counterpartyName.trim(),
-        amount: roundMoney(input.amount),
-        dueDate: input.dueDate,
-        status: 'PENDENTE',
-        cardFeeAmount: input.cardFeeAmount ? roundMoney(input.cardFeeAmount) : undefined,
-        createdBy: actor.uid,
-        isDemo: Boolean(input.isDemo),
+        userId: actor.uid,
+        userName: actor.name,
+        userRole: actor.role,
+        operation: 'CREATE_FINANCIAL_ENTRY',
+        tableName: 'financial_entries',
+        recordId: finId,
+        afterSummary: `${input.kind} · ${input.description.trim()} · R$ ${roundMoney(input.amount).toFixed(2)}`,
+        reason: 'Lançamento financeiro manual',
         createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      }),
-    );
+      });
+    });
     return finId;
   } catch (error) {
+    if (error instanceof Error && !error.message.startsWith('{')) throw error;
     handleFirestoreError(error, OperationType.CREATE, `financial_entries/${finId}`);
+  }
+}
+
+export async function updateFinancialEntryTx(
+  actor: ActorContext,
+  entryId: string,
+  updates: {
+    kind: 'PAGAR' | 'RECEBER';
+    category: FinancialCategory;
+    description: string;
+    counterpartyName: string;
+    amount: number;
+    dueDate: string;
+    status?: 'PENDENTE' | 'PAGO' | 'ATRASADO';
+    paymentMethod?: PaymentMethod;
+    cardFeeAmount?: number;
+  },
+  reason = 'Edição de título financeiro',
+): Promise<void> {
+  if (updates.description.trim().length < 3) {
+    throw new Error('A descrição deve ter pelo menos 3 caracteres.');
+  }
+  if (updates.counterpartyName.trim().length < 2) {
+    throw new Error('Informe o fornecedor ou cliente (mínimo 2 caracteres).');
+  }
+  if (!Number.isFinite(updates.amount) || updates.amount <= 0) {
+    throw new Error('O valor do título deve ser maior que zero.');
+  }
+  if (!updates.dueDate || updates.dueDate.trim().length < 8) {
+    throw new Error('Informe uma data de vencimento válida.');
+  }
+
+  const finRef = doc(db, 'financial_entries', entryId);
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(finRef);
+      if (!snap.exists()) throw new Error('Lançamento financeiro não encontrado.');
+      const prev = snap.data() as FinancialEntry;
+      if (prev.status === 'CANCELADO') {
+        throw new Error('Lançamentos cancelados não podem ser editados.');
+      }
+
+      const nextStatus = updates.status ?? prev.status;
+      const payload: Record<string, unknown> = {
+        kind: updates.kind,
+        category: updates.category,
+        description: updates.description.trim().slice(0, 220),
+        counterpartyName: updates.counterpartyName.trim().slice(0, 140),
+        amount: roundMoney(updates.amount),
+        dueDate: updates.dueDate.trim(),
+        status: nextStatus,
+        cardFeeAmount: roundMoney(Math.max(0, updates.cardFeeAmount ?? prev.cardFeeAmount ?? 0)),
+        updatedAt: serverTimestamp(),
+      };
+
+      if (nextStatus === 'PENDENTE' || nextStatus === 'ATRASADO') {
+        if (prev.paidAt !== undefined) payload.paidAt = deleteField();
+        if (prev.paymentMethod !== undefined) payload.paymentMethod = deleteField();
+      } else if (nextStatus === 'PAGO') {
+        payload.paidAt = prev.paidAt || new Date().toISOString();
+        if (updates.paymentMethod) payload.paymentMethod = updates.paymentMethod;
+      }
+
+      tx.update(finRef, payload);
+
+      const logId = generateDocId('audit');
+      tx.set(doc(db, 'audit_logs', logId), {
+        id: logId,
+        branchId: DEFAULT_BRANCH_ID,
+        userId: actor.uid,
+        userName: actor.name,
+        userRole: actor.role,
+        operation: 'UPDATE_FINANCIAL_ENTRY',
+        tableName: 'financial_entries',
+        recordId: entryId,
+        beforeSummary: `${prev.kind} · ${prev.description} · R$ ${prev.amount.toFixed(2)} (${prev.status})`,
+        afterSummary: `${updates.kind} · ${updates.description.trim()} · R$ ${roundMoney(updates.amount).toFixed(2)} (${nextStatus})`,
+        reason: (reason.trim() || 'Edição de título financeiro').slice(0, 240),
+        createdAt: serverTimestamp(),
+      });
+    });
+  } catch (error) {
+    if (error instanceof Error && !error.message.startsWith('{')) throw error;
+    handleFirestoreError(error, OperationType.UPDATE, `financial_entries/${entryId}`);
+  }
+}
+
+export async function cancelFinancialEntryTx(
+  actor: ActorContext,
+  entryId: string,
+  reason = 'Cancelamento de título financeiro',
+): Promise<void> {
+  const finRef = doc(db, 'financial_entries', entryId);
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(finRef);
+      if (!snap.exists()) throw new Error('Lançamento financeiro não encontrado.');
+      const prev = snap.data() as FinancialEntry;
+      if (prev.status === 'CANCELADO') {
+        throw new Error('Este lançamento já está cancelado.');
+      }
+
+      tx.update(finRef, {
+        status: 'CANCELADO',
+        updatedAt: serverTimestamp(),
+      });
+
+      const logId = generateDocId('audit');
+      tx.set(doc(db, 'audit_logs', logId), {
+        id: logId,
+        branchId: DEFAULT_BRANCH_ID,
+        userId: actor.uid,
+        userName: actor.name,
+        userRole: actor.role,
+        operation: 'CANCEL_FINANCIAL_ENTRY',
+        tableName: 'financial_entries',
+        recordId: entryId,
+        beforeSummary: `${prev.kind} · ${prev.description} · R$ ${prev.amount.toFixed(2)} (${prev.status})`,
+        afterSummary: 'CANCELADO',
+        reason: (reason.trim() || 'Cancelamento de título financeiro').slice(0, 240),
+        createdAt: serverTimestamp(),
+      });
+    });
+  } catch (error) {
+    if (error instanceof Error && !error.message.startsWith('{')) throw error;
+    handleFirestoreError(error, OperationType.UPDATE, `financial_entries/${entryId}`);
   }
 }
 

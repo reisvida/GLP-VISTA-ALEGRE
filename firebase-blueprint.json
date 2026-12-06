@@ -44,6 +44,7 @@
         "defaultCfop": { "type": "string", "maxLength": 20 },
         "defaultCest": { "type": "string", "maxLength": 20 },
         "defaultCsosn": { "type": "string", "maxLength": 20 },
+        "defaultCardFee": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -243,6 +244,8 @@
         "discount": { "type": "number" },
         "deliveryFee": { "type": "number" },
         "total": { "type": "number" },
+        "cardFeeTotal": { "type": "number" },
+        "netTotal": { "type": "number" },
         "costTotal": { "type": "number" },
         "payments": { "type": "array" },
         "paymentStatus": { "type": "string", "enum": ["PAGO", "PENDENTE", "PARCIAL", "ESTORNADO"] },

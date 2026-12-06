@@ -140,6 +140,7 @@ export interface BranchConfig {
   defaultCfop?: string;
   defaultCest?: string;
   defaultCsosn?: string;
+  defaultCardFee?: number;
   createdAt: Timestamp;
   updatedAt: Timestamp;
 }
@@ -307,6 +308,7 @@ export interface SaleItem {
 export interface SalePaymentSplit {
   method: PaymentMethod;
   amount: number;
+  cardFee?: number;
 }
 
 export interface Sale {
@@ -325,6 +327,8 @@ export interface Sale {
   discount: number;
   deliveryFee: number;
   total: number;
+  cardFeeTotal?: number;
+  netTotal?: number;
   costTotal: number;
   payments: SalePaymentSplit[];
   paymentStatus: 'PAGO' | 'PENDENTE' | 'PARCIAL' | 'ESTORNADO';

@@ -98,7 +98,7 @@ service cloud.firestore {
 
     function isValidBranch(data) {
       return data.keys().hasAll(['id', 'companyName', 'branchName', 'taxRegime', 'fiscalEnvironment', 'fiscalValidated', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'companyName', 'branchName', 'cnpj', 'stateRegistration', 'taxRegime', 'cnae', 'address', 'city', 'uf', 'phone', 'fiscalEnvironment', 'fiscalValidated', 'fiscalProvider', 'defaultNcm', 'defaultCfop', 'defaultCest', 'defaultCsosn', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'companyName', 'branchName', 'cnpj', 'stateRegistration', 'taxRegime', 'cnae', 'address', 'city', 'uf', 'phone', 'fiscalEnvironment', 'fiscalValidated', 'fiscalProvider', 'defaultNcm', 'defaultCfop', 'defaultCest', 'defaultCsosn', 'defaultCardFee', 'createdAt', 'updatedAt'])
         && data.id == 'vista-alegre-gas'
         && data.companyName is string && data.companyName.size() >= 2 && data.companyName.size() <= 160
         && data.branchName is string && data.branchName.size() >= 2 && data.branchName.size() <= 120
@@ -117,6 +117,7 @@ service cloud.firestore {
         && (!('defaultCfop' in data) || (data.defaultCfop is string && data.defaultCfop.size() <= 20))
         && (!('defaultCest' in data) || (data.defaultCest is string && data.defaultCest.size() <= 20))
         && (!('defaultCsosn' in data) || (data.defaultCsosn is string && data.defaultCsosn.size() <= 20))
+        && (!('defaultCardFee' in data) || (data.defaultCardFee is number && data.defaultCardFee >= 0))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -312,9 +313,9 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'branchId', 'saleNumber', 'channel', 'customerId', 'customerName',
           'customerSegment', 'sellerId', 'sellerName', 'registerId', 'items',
-          'subtotal', 'discount', 'deliveryFee', 'total', 'costTotal', 'payments',
-          'paymentStatus', 'status', 'cancelReason', 'cancelledBy', 'cancelledAt',
-          'notes', 'isDemo', 'createdAt', 'updatedAt'
+          'subtotal', 'discount', 'deliveryFee', 'total', 'cardFeeTotal', 'netTotal',
+          'costTotal', 'payments', 'paymentStatus', 'status', 'cancelReason',
+          'cancelledBy', 'cancelledAt', 'notes', 'isDemo', 'createdAt', 'updatedAt'
         ])
         && data.id is string && data.id.size() <= 64
         && data.branchId == 'vista-alegre-gas'
@@ -331,6 +332,8 @@ service cloud.firestore {
         && data.discount is number && data.discount >= 0
         && data.deliveryFee is number && data.deliveryFee >= 0
         && data.total is number && data.total >= 0
+        && (!('cardFeeTotal' in data) || (data.cardFeeTotal is number && data.cardFeeTotal >= 0))
+        && (!('netTotal' in data) || (data.netTotal is number && data.netTotal >= 0))
         && data.costTotal is number && data.costTotal >= 0
         && data.payments is list && data.payments.size() <= 10
         && (data.payments.size() == 0 || data.payments[0] is map)
@@ -625,7 +628,7 @@ service cloud.firestore {
           'companyName', 'branchName', 'cnpj', 'stateRegistration', 'taxRegime',
           'cnae', 'address', 'city', 'uf', 'phone', 'fiscalEnvironment',
           'fiscalValidated', 'fiscalProvider', 'defaultNcm', 'defaultCfop',
-          'defaultCest', 'defaultCsosn', 'updatedAt'
+          'defaultCest', 'defaultCsosn', 'defaultCardFee', 'updatedAt'
         ]);
 
       allow delete: if false;
@@ -905,7 +908,8 @@ service cloud.firestore {
         && incoming().id == existing().id
         && incoming().branchId == existing().branchId
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'status', 'paidAt', 'paymentMethod', 'cardFeeAmount', 'description', 'dueDate', 'updatedAt'
+          'kind', 'category', 'description', 'counterpartyName', 'amount',
+          'dueDate', 'status', 'paidAt', 'paymentMethod', 'cardFeeAmount', 'updatedAt'
         ]);
 
       allow delete: if isOwner() && isValidId(entryId) && existing().isDemo == true;

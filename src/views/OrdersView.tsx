@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Ban, CheckCircle2, Eye, FileDown, Search, X, XCircle } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useErpData } from '../contexts/ErpDataContext';
-import { formatBRL, formatDateTimeBR } from '../lib/formatters';
+import { formatBRL, formatDateTimeBR, getSaleNetProfit } from '../lib/formatters';
 import { exportSaleReceiptPDF } from '../lib/pdfExport';
 import { canCancelSale } from '../lib/permissions';
 import { cancelSaleTx } from '../services/erpTransactions';
@@ -132,6 +132,11 @@ export function OrdersView() {
                     </td>
                     <td className="px-4 py-3 text-right font-mono-tabular font-bold text-[#10243A]">
                       {formatBRL(s.total)}
+                      {(s.cardFeeTotal || 0) > 0 && (
+                        <span className="block text-[10px] font-medium text-[#C2570D]">
+                          Taxa -{formatBRL(s.cardFeeTotal || 0)} · Líq. {formatBRL(s.netTotal ?? s.total - (s.cardFeeTotal || 0))}
+                        </span>
+                      )}
                     </td>
                     <td className="px-4 py-3 text-xs">
                       {s.status === 'CONFIRMADA' ? (
@@ -213,15 +218,34 @@ export function OrdersView() {
               <div className="flex justify-between"><span>Desconto</span><span className="font-mono-tabular">-{formatBRL(selected.discount)}</span></div>
               <div className="flex justify-between"><span>Taxa Entrega</span><span className="font-mono-tabular">{formatBRL(selected.deliveryFee)}</span></div>
               <div className="flex justify-between text-sm font-bold text-[#10243A] pt-1">
-                <span>Total</span>
+                <span>Total Bruto</span>
                 <span className="font-mono-tabular">{formatBRL(selected.total)}</span>
+              </div>
+              {(selected.cardFeeTotal || 0) > 0 && (
+                <>
+                  <div className="flex justify-between text-[#DC3545]">
+                    <span>Taxa Máquina Cartão</span>
+                    <span className="font-mono-tabular">-{formatBRL(selected.cardFeeTotal || 0)}</span>
+                  </div>
+                  <div className="flex justify-between font-semibold text-[#10243A]">
+                    <span>Valor Líquido Recebido</span>
+                    <span className="font-mono-tabular">{formatBRL(selected.netTotal ?? selected.total - (selected.cardFeeTotal || 0))}</span>
+                  </div>
+                </>
+              )}
+              <div className="flex justify-between font-semibold text-[#16A36A] pt-1 border-t border-[#F1F5F9]">
+                <span>Lucro Líquido Estimado</span>
+                <span className="font-mono-tabular">{formatBRL(getSaleNetProfit(selected))}</span>
               </div>
             </div>
             {selected.payments.length > 0 && (
               <div className="text-xs bg-[#F8FAFC] p-3 rounded-lg space-y-1">
                 <p className="font-semibold text-[#10243A]">Pagamentos:</p>
                 {selected.payments.map((p, i) => (
-                  <p key={i} className="font-mono-tabular">{p.method}: {formatBRL(p.amount)}</p>
+                  <p key={i} className="font-mono-tabular">
+                    {p.method}: {formatBRL(p.amount)}
+                    {(p.cardFee || 0) > 0 ? ` (taxa máq. -${formatBRL(p.cardFee || 0)})` : ''}
+                  </p>
                 ))}
               </div>
             )}

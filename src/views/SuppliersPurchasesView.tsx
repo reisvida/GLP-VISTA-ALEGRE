@@ -1,19 +1,23 @@
 import React, { useState } from 'react';
-import { CheckCircle2, PackageCheck, Plus, Trash2, X } from 'lucide-react';
+import { CheckCircle2, Edit3, PackageCheck, Plus, Trash2, X } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useErpData } from '../contexts/ErpDataContext';
 import { formatBRL, formatDateTimeBR, roundMoney } from '../lib/formatters';
+import { canAdjustStock } from '../lib/permissions';
 import {
   createPurchaseOrderTx,
   createSupplierTx,
   receivePurchaseTx,
+  updateSupplierTx,
 } from '../services/erpTransactions';
-import { Purchase, PurchaseItem } from '../types/erp';
+import { Purchase, PurchaseItem, Supplier } from '../types/erp';
 
 export function SuppliersView() {
-  const { profile } = useAuth();
+  const { profile, effectiveRole } = useAuth();
   const { suppliers } = useErpData();
+  const canEdit = canAdjustStock(effectiveRole);
   const [modalOpen, setModalOpen] = useState(false);
+  const [editing, setEditing] = useState<Supplier | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [form, setForm] = useState({
@@ -23,22 +27,48 @@ export function SuppliersView() {
     email: '',
     address: '',
     contactName: '',
+    active: true,
   });
 
-  const handleCreate = async (e: React.FormEvent) => {
+  const openCreate = () => {
+    setEditing(null);
+    setError(null);
+    setForm({ name: '', cnpj: '', phone: '', email: '', address: '', contactName: '', active: true });
+    setModalOpen(true);
+  };
+
+  const openEdit = (s: Supplier) => {
+    setEditing(s);
+    setError(null);
+    setForm({
+      name: s.name,
+      cnpj: s.cnpj,
+      phone: s.phone,
+      email: s.email || '',
+      address: s.address || '',
+      contactName: s.contactName || '',
+      active: s.active,
+    });
+    setModalOpen(true);
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!profile) return;
     setSaving(true);
     setError(null);
     try {
-      await createSupplierTx(
-        { uid: profile.uid, name: profile.name, role: profile.role },
-        form,
-      );
+      const actor = { uid: profile.uid, name: profile.name, role: profile.role };
+      if (editing) {
+        await updateSupplierTx(actor, editing.id, form);
+      } else {
+        await createSupplierTx(actor, form);
+      }
       setModalOpen(false);
-      setForm({ name: '', cnpj: '', phone: '', email: '', address: '', contactName: '' });
+      setEditing(null);
+      setForm({ name: '', cnpj: '', phone: '', email: '', address: '', contactName: '', active: true });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao cadastrar fornecedor.');
+      setError(err instanceof Error ? err.message : 'Erro ao salvar fornecedor.');
     } finally {
       setSaving(false);
     }
@@ -51,13 +81,15 @@ export function SuppliersView() {
           <h2 className="text-xl font-bold text-[#10243A]">Fornecedores e Distribuidoras</h2>
           <p className="text-sm text-[#64748B]">Cadastro de distribuidoras de GLP e fornecedores de acessórios.</p>
         </div>
-        <button
-          type="button"
-          onClick={() => setModalOpen(true)}
-          className="inline-flex items-center gap-2 px-4 py-2 bg-[#1769AA] text-white text-sm font-medium rounded-lg hover:bg-[#13558A] cursor-pointer"
-        >
-          <Plus className="w-4 h-4" /> Novo Fornecedor
-        </button>
+        {canEdit && (
+          <button
+            type="button"
+            onClick={openCreate}
+            className="inline-flex items-center gap-2 px-4 py-2 bg-[#1769AA] text-white text-sm font-medium rounded-lg hover:bg-[#13558A] cursor-pointer"
+          >
+            <Plus className="w-4 h-4" /> Novo Fornecedor
+          </button>
+        )}
       </div>
 
       <div className="bg-white border border-[#E2E8F0] rounded-xl overflow-hidden">
@@ -70,19 +102,25 @@ export function SuppliersView() {
                 <th className="text-left px-4 py-3 font-medium">Telefone</th>
                 <th className="text-left px-4 py-3 font-medium">Contato</th>
                 <th className="text-left px-4 py-3 font-medium">E-mail / Endereço</th>
+                {canEdit && <th className="text-right px-4 py-3 font-medium">Ações</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-[#F1F5F9]">
               {suppliers.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="px-4 py-8 text-center text-[#64748B]">
+                  <td colSpan={canEdit ? 6 : 5} className="px-4 py-8 text-center text-[#64748B]">
                     Nenhum fornecedor cadastrado.
                   </td>
                 </tr>
               ) : (
                 suppliers.map((s) => (
                   <tr key={s.id} className="hover:bg-[#F8FAFC]">
-                    <td className="px-4 py-3 font-semibold text-[#10243A]">{s.name}</td>
+                    <td className="px-4 py-3 font-semibold text-[#10243A]">
+                      {s.name}
+                      {!s.active && (
+                        <span className="ml-2 text-[10px] font-medium text-[#DC3545]">(Inativo)</span>
+                      )}
+                    </td>
                     <td className="px-4 py-3 font-mono-tabular text-[#475569]">{s.cnpj}</td>
                     <td className="px-4 py-3 text-[#334155]">{s.phone}</td>
                     <td className="px-4 py-3 text-[#334155]">{s.contactName || '—'}</td>
@@ -90,6 +128,17 @@ export function SuppliersView() {
                       {s.email || '—'}
                       {s.address ? ` · ${s.address}` : ''}
                     </td>
+                    {canEdit && (
+                      <td className="px-4 py-3 text-right">
+                        <button
+                          type="button"
+                          onClick={() => openEdit(s)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[#1769AA] hover:bg-[#1769AA]/10 rounded-md cursor-pointer"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" /> Editar
+                        </button>
+                      </td>
+                    )}
                   </tr>
                 ))
               )}
@@ -102,13 +151,22 @@ export function SuppliersView() {
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
           <div className="bg-white border border-[#E2E8F0] rounded-xl max-w-lg w-full p-6">
             <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-3 mb-4">
-              <h3 className="text-base font-bold text-[#10243A]">Cadastrar Fornecedor</h3>
-              <button type="button" onClick={() => setModalOpen(false)} className="cursor-pointer">
+              <h3 className="text-base font-bold text-[#10243A]">
+                {editing ? 'Editar Fornecedor' : 'Cadastrar Fornecedor'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  setModalOpen(false);
+                  setEditing(null);
+                }}
+                className="cursor-pointer"
+              >
                 <X className="w-5 h-5 text-[#64748B]" />
               </button>
             </div>
             {error && <div className="mb-3 p-2.5 bg-[#DC3545]/10 text-[#DC3545] text-xs rounded-lg">{error}</div>}
-            <form onSubmit={handleCreate} className="space-y-3 text-xs">
+            <form onSubmit={handleSave} className="space-y-3 text-xs">
               <div>
                 <label className="block font-medium text-[#334155] mb-1">Nome / Razão Social *</label>
                 <input
@@ -170,10 +228,23 @@ export function SuppliersView() {
                   className="w-full px-3 py-2 text-sm border border-[#CBD5E1] rounded-lg"
                 />
               </div>
+              {editing && (
+                <label className="flex items-center gap-2 font-medium text-[#10243A]">
+                  <input
+                    type="checkbox"
+                    checked={form.active}
+                    onChange={(e) => setForm({ ...form, active: e.target.checked })}
+                  />
+                  Fornecedor ativo
+                </label>
+              )}
               <div className="flex justify-end gap-2 pt-3 border-t border-[#E2E8F0]">
                 <button
                   type="button"
-                  onClick={() => setModalOpen(false)}
+                  onClick={() => {
+                    setModalOpen(false);
+                    setEditing(null);
+                  }}
                   className="px-4 py-2 text-xs border border-[#CBD5E1] rounded-lg cursor-pointer"
                 >
                   Cancelar
@@ -181,9 +252,9 @@ export function SuppliersView() {
                 <button
                   type="submit"
                   disabled={saving}
-                  className="px-4 py-2 text-xs bg-[#1769AA] text-white rounded-lg cursor-pointer"
+                  className="px-4 py-2 text-xs bg-[#1769AA] text-white rounded-lg cursor-pointer disabled:opacity-60"
                 >
-                  {saving ? 'Salvando...' : 'Salvar Fornecedor'}
+                  {saving ? 'Salvando...' : editing ? 'Salvar Alterações' : 'Salvar Fornecedor'}
                 </button>
               </div>
             </form>

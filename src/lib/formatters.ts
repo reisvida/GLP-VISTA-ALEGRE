@@ -1,4 +1,29 @@
+import type { PaymentMethod, Sale, SalePaymentSplit } from '../types/erp';
+
 const TIMEZONE = 'America/Sao_Paulo';
+export const DEFAULT_CARD_MACHINE_FEE = 5;
+
+export function isCardPaymentMethod(method: PaymentMethod): boolean {
+  return method === 'DEBITO' || method === 'CREDITO';
+}
+
+export function computeSaleCardFee(
+  payments: SalePaymentSplit[],
+  defaultFee: number = DEFAULT_CARD_MACHINE_FEE,
+): number {
+  return roundMoney(
+    payments.reduce((acc, p) => {
+      if (!isCardPaymentMethod(p.method) || (Number(p.amount) || 0) <= 0) return acc;
+      const fee =
+        p.cardFee !== undefined ? Math.max(0, Number(p.cardFee) || 0) : Math.max(0, Number(defaultFee) || 0);
+      return acc + roundMoney(fee);
+    }, 0),
+  );
+}
+
+export function getSaleNetProfit(sale: Pick<Sale, 'total' | 'costTotal' | 'cardFeeTotal'>): number {
+  return roundMoney(sale.total - sale.costTotal - (sale.cardFeeTotal || 0));
+}
 
 export function roundMoney(value: number): number {
   if (!Number.isFinite(value)) return 0;

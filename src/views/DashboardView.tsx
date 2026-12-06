@@ -112,13 +112,15 @@ export function DashboardView({ onNavigate }: { onNavigate: (id: NavSectionId) =
       ['AGUARDANDO', 'EM_SEPARACAO', 'PRONTO_DESPACHO', 'SAIU_ENTREGA', 'EM_ROTA'].includes(d.status),
     ).length;
 
-    const despesasPeriodo = financialEntries
+    const despesasTitulos = financialEntries
       .filter((f) => {
         if (f.kind !== 'PAGAR' || f.status === 'CANCELADO') return false;
         const dKey = f.dueDate || toSaoPauloDateKey(f.createdAt);
         return dKey >= dateRange.start && dKey <= dateRange.end;
       })
       .reduce((acc, f) => acc + f.amount + (f.cardFeeAmount || 0), 0);
+    const taxasCartaoVendas = periodSales.reduce((acc, s) => acc + (s.cardFeeTotal || 0), 0);
+    const despesasPeriodo = roundMoney(despesasTitulos + taxasCartaoVendas);
 
     const receitaBruta = periodSales.reduce((acc, s) => acc + s.subtotal + s.deliveryFee, 0);
     const descontos = periodSales.reduce((acc, s) => acc + s.discount, 0);

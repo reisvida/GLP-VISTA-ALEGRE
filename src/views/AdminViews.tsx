@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Activity, Database, FileDown, FileSpreadsheet, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useErpData } from '../contexts/ErpDataContext';
-import { formatDateTimeBR } from '../lib/formatters';
+import { DEFAULT_CARD_MACHINE_FEE, formatDateTimeBR } from '../lib/formatters';
 import { exportFullDatabaseJSON, exportFullDatabaseXLS } from '../lib/pdfExport';
 import { canManageUsers, ROLE_LABELS } from '../lib/permissions';
 import {
@@ -233,6 +233,9 @@ export function SettingsView() {
   const [branchName, setBranchName] = useState(branch?.branchName || 'Vista Alegre Gás');
   const [phone, setPhone] = useState(branch?.phone || '');
   const [city, setCity] = useState(branch?.city || '');
+  const [defaultCardFee, setDefaultCardFee] = useState(
+    String(branch?.defaultCardFee ?? DEFAULT_CARD_MACHINE_FEE),
+  );
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
 
@@ -244,10 +247,10 @@ export function SettingsView() {
     try {
       await updateBranchConfig(
         { uid: profile.uid, name: profile.name, role: profile.role },
-        { branchName, phone, city },
-        'Atualização de dados operacionais da unidade',
+        { branchName, phone, city, defaultCardFee: Math.max(0, Number(defaultCardFee) || 0) },
+        'Atualização de dados operacionais e taxa de cartão da unidade',
       );
-      setFeedback('Dados da unidade atualizados.');
+      setFeedback('Dados da unidade e taxa padrão do cartão atualizados.');
     } catch (err) {
       setFeedback(err instanceof Error ? err.message : 'Erro ao atualizar unidade.');
     } finally {
@@ -329,6 +332,22 @@ export function SettingsView() {
               onChange={(e) => setCity(e.target.value)}
               className="w-full px-3 py-2 text-sm border border-[#CBD5E1] rounded-lg"
             />
+          </div>
+          <div>
+            <label className="block font-medium text-[#334155] mb-1">
+              Taxa Padrão Máquina de Cartão (R$)
+            </label>
+            <input
+              type="number"
+              min="0"
+              step="0.01"
+              value={defaultCardFee}
+              onChange={(e) => setDefaultCardFee(e.target.value)}
+              className="w-full px-3 py-2 text-sm border border-[#CBD5E1] rounded-lg font-mono-tabular"
+            />
+            <span className="text-[11px] text-[#64748B]">
+              Descontada automaticamente apenas em vendas no Débito/Crédito.
+            </span>
           </div>
           <div>
             <label className="block font-medium text-[#334155] mb-1">Moeda e Fuso</label>

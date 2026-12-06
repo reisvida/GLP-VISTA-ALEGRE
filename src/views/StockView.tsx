@@ -4,18 +4,26 @@ import {
   ArrowLeftRight,
   ClipboardCheck,
   Download,
+  Edit3,
   PackagePlus,
   PlusCircle,
   Repeat,
   Search,
+  Truck,
+  X,
 } from 'lucide-react';
+import { ProductEntryModal } from '../components/stock/ProductEntryModal';
 import { useAuth } from '../contexts/AuthContext';
 import { useErpData } from '../contexts/ErpDataContext';
 import { formatDateTimeBR } from '../lib/formatters';
 import { exportCSV } from '../lib/pdfExport';
 import { canAccessSection, canAdjustStock } from '../lib/permissions';
-import { recordStockMovementTx, transferCylinderStateTx } from '../services/erpTransactions';
-import { ContainerState, MovementType, NavSectionId } from '../types/erp';
+import {
+  adjustProductBalancesTx,
+  recordStockMovementTx,
+  transferCylinderStateTx,
+} from '../services/erpTransactions';
+import { ContainerState, MovementType, NavSectionId, Product } from '../types/erp';
 
 const STATE_LABELS: Record<ContainerState, string> = {
   CHEIO: 'Cheio / Disp.',
@@ -38,9 +46,27 @@ export function StockView({ onNavigate }: { onNavigate?: (id: NavSectionId) => v
   const [movTypeFilter, setMovTypeFilter] = useState<string>('TODOS');
 
   const [modalOpen, setModalOpen] = useState(false);
+  const [entryModalOpen, setEntryModalOpen] = useState(false);
   const [transferOpen, setTransferOpen] = useState(false);
+  const [editStockTarget, setEditStockTarget] = useState<Product | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
+
+  const [editStockForm, setEditStockForm] = useState({
+    fullQty: '0',
+    emptyQty: '0',
+    damagedQty: '0',
+    maintenanceQty: '0',
+    withCustomersQty: '0',
+    withSuppliersQty: '0',
+    depotOwnedQty: '0',
+    thirdPartyQty: '0',
+    minStock: '0',
+    costPrice: '0',
+    salePrice: '0',
+    reason: 'Ajuste direto de estoque',
+  });
 
   const [movForm, setMovForm] = useState({
     productId: '',
@@ -50,7 +76,7 @@ export function StockView({ onNavigate }: { onNavigate?: (id: NavSectionId) => v
     quantity: '1',
     origin: 'Distribuidora / Carga',
     destination: 'Depósito Vista Alegre Gás',
-    reason: '',
+    reason: 'Movimentação operacional de estoque',
   });
 
   const [transferForm, setTransferForm] = useState({
@@ -58,7 +84,7 @@ export function StockView({ onNavigate }: { onNavigate?: (id: NavSectionId) => v
     fromState: 'VAZIO' as ContainerState,
     toState: 'COM_FORNECEDOR' as ContainerState,
     quantity: '1',
-    reason: '',
+    reason: 'Transferência de estado de vasilhame',
   });
 
   const [invForm, setInvForm] = useState({
@@ -134,9 +160,63 @@ export function StockView({ onNavigate }: { onNavigate?: (id: NavSectionId) => v
     [stockMovements],
   );
 
+  const openDirectEditModal = (product: Product) => {
+    setModalError(null);
+    setEditStockTarget(product);
+    setEditStockForm({
+      fullQty: String(product.fullQty),
+      emptyQty: String(product.emptyQty),
+      damagedQty: String(product.damagedQty),
+      maintenanceQty: String(product.maintenanceQty),
+      withCustomersQty: String(product.withCustomersQty),
+      withSuppliersQty: String(product.withSuppliersQty),
+      depotOwnedQty: String(product.depotOwnedQty),
+      thirdPartyQty: String(product.thirdPartyQty),
+      minStock: String(product.minStock),
+      costPrice: String(product.costPrice),
+      salePrice: String(product.salePrice),
+      reason: 'Ajuste direto de estoque',
+    });
+  };
+
+  const handleDirectEditSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profile || !editStockTarget) return;
+    setSubmitting(true);
+    setModalError(null);
+    setFeedback(null);
+    try {
+      await adjustProductBalancesTx(
+        { uid: profile.uid, name: profile.name, role: profile.role },
+        {
+          productId: editStockTarget.id,
+          fullQty: Number(editStockForm.fullQty || 0),
+          emptyQty: Number(editStockForm.emptyQty || 0),
+          damagedQty: Number(editStockForm.damagedQty || 0),
+          maintenanceQty: Number(editStockForm.maintenanceQty || 0),
+          withCustomersQty: Number(editStockForm.withCustomersQty || 0),
+          withSuppliersQty: Number(editStockForm.withSuppliersQty || 0),
+          depotOwnedQty: Number(editStockForm.depotOwnedQty || 0),
+          thirdPartyQty: Number(editStockForm.thirdPartyQty || 0),
+          minStock: Number(editStockForm.minStock || 0),
+          costPrice: Number(editStockForm.costPrice || 0),
+          salePrice: Number(editStockForm.salePrice || 0),
+          reason: editStockForm.reason,
+        },
+      );
+      setFeedback(`Saldos e preços de "${editStockTarget.name}" atualizados com sucesso.`);
+      setEditStockTarget(null);
+    } catch (err) {
+      setModalError(err instanceof Error ? err.message : 'Erro ao atualizar estoque do produto.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const openMovementModal = (productId?: string) => {
     const targetId = productId || products[0]?.id || '';
     const targetProd = products.find((p) => p.id === targetId);
+    setModalError(null);
     setMovForm({
       productId: targetId,
       movementType: 'ENTRADA',
@@ -145,19 +225,20 @@ export function StockView({ onNavigate }: { onNavigate?: (id: NavSectionId) => v
       quantity: '1',
       origin: 'Distribuidora / Carga',
       destination: 'Depósito Vista Alegre Gás',
-      reason: '',
+      reason: 'Movimentação operacional de estoque',
     });
     setModalOpen(true);
   };
 
   const openTransferModal = (productId?: string) => {
     const targetId = productId || cylinderProducts[0]?.id || products[0]?.id || '';
+    setModalError(null);
     setTransferForm({
       productId: targetId,
       fromState: 'VAZIO',
       toState: 'COM_FORNECEDOR',
       quantity: '1',
-      reason: '',
+      reason: 'Transferência de estado de vasilhame',
     });
     setTransferOpen(true);
   };
@@ -299,6 +380,15 @@ export function StockView({ onNavigate }: { onNavigate?: (id: NavSectionId) => v
 
           {canEdit && (
             <>
+              <button
+                type="button"
+                onClick={() => setEntryModalOpen(true)}
+                disabled={products.length === 0}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold bg-[#16A36A] text-white rounded-lg hover:bg-[#15803D] disabled:opacity-50 cursor-pointer"
+              >
+                <Truck className="w-4 h-4" />
+                Entrada de Produto (Carga)
+              </button>
               <button
                 type="button"
                 onClick={() => openTransferModal()}
@@ -491,8 +581,15 @@ export function StockView({ onNavigate }: { onNavigate?: (id: NavSectionId) => v
                           <div className="inline-flex items-center gap-1">
                             <button
                               type="button"
+                              onClick={() => openDirectEditModal(p)}
+                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-[#1769AA] bg-[#1769AA]/10 hover:bg-[#1769AA]/20 rounded cursor-pointer"
+                            >
+                              <Edit3 className="w-3 h-3" /> Editar
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => openMovementModal(p.id)}
-                              className="px-2 py-1 text-[11px] font-medium text-[#1769AA] hover:bg-[#1769AA]/10 rounded cursor-pointer"
+                              className="px-2 py-1 text-[11px] font-medium text-[#10243A] hover:bg-[#E2E8F0]/60 rounded cursor-pointer"
                             >
                               Movimentar
                             </button>
@@ -971,6 +1068,208 @@ export function StockView({ onNavigate }: { onNavigate?: (id: NavSectionId) => v
           </div>
         </div>
       )}
+
+      {/* Modal Edição Direta de Saldos e Preços */}
+      {editStockTarget && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white border border-[#E2E8F0] rounded-xl max-w-2xl w-full p-6 my-8">
+            <div className="flex items-center justify-between pb-3 mb-4 border-b border-[#E2E8F0]">
+              <div className="flex items-center gap-2">
+                <Edit3 className="w-5 h-5 text-[#1769AA]" />
+                <div>
+                  <h3 className="text-base font-bold text-[#10243A]">
+                    Editar Estoque — {editStockTarget.name}
+                  </h3>
+                  <p className="text-[11px] text-[#64748B] font-mono-tabular">
+                    SKU: {editStockTarget.sku} · Todas as alterações geram histórico automático
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditStockTarget(null)}
+                className="p-1 text-[#64748B] hover:text-[#10243A] cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {modalError && (
+              <div className="mb-4 p-3 rounded-lg bg-[#DC3545]/10 border border-[#DC3545]/25 text-xs text-[#DC3545]">
+                {modalError}
+              </div>
+            )}
+
+            <form onSubmit={handleDirectEditSubmit} className="space-y-4">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div>
+                  <label className="block text-[11px] font-medium text-[#334155] mb-1">
+                    {editStockTarget.isCylinderControlled ? 'Cheios / Disp.' : 'Qtd Disponível'}
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    required
+                    value={editStockForm.fullQty}
+                    onChange={(e) => setEditStockForm({ ...editStockForm, fullQty: e.target.value })}
+                    className="w-full px-3 py-2 text-sm border border-[#CBD5E1] rounded-lg font-mono-tabular"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-[#334155] mb-1">Vazios</label>
+                  <input
+                    type="number"
+                    min="0"
+                    required
+                    value={editStockForm.emptyQty}
+                    onChange={(e) => setEditStockForm({ ...editStockForm, emptyQty: e.target.value })}
+                    className="w-full px-3 py-2 text-sm border border-[#CBD5E1] rounded-lg font-mono-tabular"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-[#334155] mb-1">Com Clientes</label>
+                  <input
+                    type="number"
+                    min="0"
+                    required
+                    value={editStockForm.withCustomersQty}
+                    onChange={(e) => setEditStockForm({ ...editStockForm, withCustomersQty: e.target.value })}
+                    className="w-full px-3 py-2 text-sm border border-[#CBD5E1] rounded-lg font-mono-tabular"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-[#334155] mb-1">Com Fornecedores</label>
+                  <input
+                    type="number"
+                    min="0"
+                    required
+                    value={editStockForm.withSuppliersQty}
+                    onChange={(e) => setEditStockForm({ ...editStockForm, withSuppliersQty: e.target.value })}
+                    className="w-full px-3 py-2 text-sm border border-[#CBD5E1] rounded-lg font-mono-tabular"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-[#334155] mb-1">Danificados</label>
+                  <input
+                    type="number"
+                    min="0"
+                    required
+                    value={editStockForm.damagedQty}
+                    onChange={(e) => setEditStockForm({ ...editStockForm, damagedQty: e.target.value })}
+                    className="w-full px-3 py-2 text-sm border border-[#CBD5E1] rounded-lg font-mono-tabular"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-[#334155] mb-1">Em Manutenção</label>
+                  <input
+                    type="number"
+                    min="0"
+                    required
+                    value={editStockForm.maintenanceQty}
+                    onChange={(e) => setEditStockForm({ ...editStockForm, maintenanceQty: e.target.value })}
+                    className="w-full px-3 py-2 text-sm border border-[#CBD5E1] rounded-lg font-mono-tabular"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-[#334155] mb-1">Cascos Próprios</label>
+                  <input
+                    type="number"
+                    min="0"
+                    required
+                    value={editStockForm.depotOwnedQty}
+                    onChange={(e) => setEditStockForm({ ...editStockForm, depotOwnedQty: e.target.value })}
+                    className="w-full px-3 py-2 text-sm border border-[#CBD5E1] rounded-lg font-mono-tabular"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-[#334155] mb-1">Cascos Terceiros</label>
+                  <input
+                    type="number"
+                    min="0"
+                    required
+                    value={editStockForm.thirdPartyQty}
+                    onChange={(e) => setEditStockForm({ ...editStockForm, thirdPartyQty: e.target.value })}
+                    className="w-full px-3 py-2 text-sm border border-[#CBD5E1] rounded-lg font-mono-tabular"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-[#F1F5F9]">
+                <div>
+                  <label className="block text-[11px] font-medium text-[#334155] mb-1">Estoque Mínimo</label>
+                  <input
+                    type="number"
+                    min="0"
+                    required
+                    value={editStockForm.minStock}
+                    onChange={(e) => setEditStockForm({ ...editStockForm, minStock: e.target.value })}
+                    className="w-full px-3 py-2 text-sm border border-[#CBD5E1] rounded-lg font-mono-tabular"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-[#334155] mb-1">Preço de Custo (R$)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    required
+                    value={editStockForm.costPrice}
+                    onChange={(e) => setEditStockForm({ ...editStockForm, costPrice: e.target.value })}
+                    className="w-full px-3 py-2 text-sm border border-[#CBD5E1] rounded-lg font-mono-tabular"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-[#334155] mb-1">Preço de Venda (R$)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    required
+                    value={editStockForm.salePrice}
+                    onChange={(e) => setEditStockForm({ ...editStockForm, salePrice: e.target.value })}
+                    className="w-full px-3 py-2 text-sm border border-[#CBD5E1] rounded-lg font-mono-tabular"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-[#334155] mb-1">Motivo / Observação *</label>
+                <input
+                  type="text"
+                  required
+                  minLength={3}
+                  value={editStockForm.reason}
+                  onChange={(e) => setEditStockForm({ ...editStockForm, reason: e.target.value })}
+                  className="w-full px-3 py-2 text-sm border border-[#CBD5E1] rounded-lg"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-[#E2E8F0]">
+                <button
+                  type="button"
+                  onClick={() => setEditStockTarget(null)}
+                  className="px-4 py-2 text-xs font-medium border border-[#CBD5E1] rounded-lg cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="px-4 py-2 text-xs font-semibold bg-[#1769AA] text-white rounded-lg hover:bg-[#13558A] disabled:opacity-60 cursor-pointer"
+                >
+                  {submitting ? 'Salvando...' : 'Salvar Estoque'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      <ProductEntryModal
+        open={entryModalOpen}
+        onClose={() => setEntryModalOpen(false)}
+        onSuccess={(msg) => setFeedback(msg)}
+      />
     </div>
   );
 }

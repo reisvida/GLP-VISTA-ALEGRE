@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  DEFAULT_CARD_MACHINE_FEE,
+  computeSaleCardFee,
   escapeCsvCell,
   formatBRL,
   generateDocId,
+  getSaleNetProfit,
+  isCardPaymentMethod,
   roundMoney,
   toDate,
   toSaoPauloDateKey,
@@ -131,4 +135,38 @@ test('buildSpreadsheetXml gera planilha Excel multi-abas com escape XML seguro',
   assert.ok(xml.includes('<Worksheet ss:Name="Vendas &amp; Caixa">'));
   assert.ok(xml.includes('<Data ss:Type="Number">115</Data>'));
   assert.ok(xml.includes('Botijão &lt;P13&gt;'));
+});
+
+test('computeSaleCardFee aplica R$ 5,00 apenas em pagamentos no cartão (Débito/Crédito)', () => {
+  assert.equal(DEFAULT_CARD_MACHINE_FEE, 5);
+  assert.equal(isCardPaymentMethod('DEBITO'), true);
+  assert.equal(isCardPaymentMethod('CREDITO'), true);
+  assert.equal(isCardPaymentMethod('PIX'), false);
+  assert.equal(isCardPaymentMethod('DINHEIRO'), false);
+  assert.equal(isCardPaymentMethod('TRANSFERENCIA'), false);
+
+  // Pagamentos sem cartão não recebem desconto
+  assert.equal(computeSaleCardFee([{ method: 'PIX', amount: 115 }]), 0);
+  assert.equal(computeSaleCardFee([{ method: 'DINHEIRO', amount: 115 }]), 0);
+  assert.equal(computeSaleCardFee([{ method: 'TRANSFERENCIA', amount: 115 }]), 0);
+
+  // Cartão único aplica R$ 5,00 padrão
+  assert.equal(computeSaleCardFee([{ method: 'CREDITO', amount: 115 }]), 5);
+  assert.equal(computeSaleCardFee([{ method: 'DEBITO', amount: 115 }]), 5);
+
+  // Pagamento dividido Dinheiro + Cartão aplica R$ 5,00 apenas no split do cartão
+  assert.equal(
+    computeSaleCardFee([
+      { method: 'DINHEIRO', amount: 60, cardFee: 5 },
+      { method: 'DEBITO', amount: 55 },
+    ]),
+    5,
+  );
+
+  // Split de cartão com valor 0 não gera taxa
+  assert.equal(computeSaleCardFee([{ method: 'CREDITO', amount: 0 }]), 0);
+
+  // Lucro líquido desconta custo + taxa do cartão
+  assert.equal(getSaleNetProfit({ total: 115, costTotal: 75, cardFeeTotal: 5 }), 35);
+  assert.equal(getSaleNetProfit({ total: 115, costTotal: 75, cardFeeTotal: 0 }), 40);
 });

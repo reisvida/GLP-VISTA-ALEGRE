@@ -1,9 +1,21 @@
 import React, { useMemo, useState } from 'react';
-import { CheckCircle2, Plus, X } from 'lucide-react';
+import { Ban, CheckCircle2, Edit3, Plus, Search, X } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useErpData } from '../contexts/ErpDataContext';
-import { formatBRL, formatDateBR, roundMoney } from '../lib/formatters';
-import { createFinancialEntryTx, settleFinancialEntryTx } from '../services/erpTransactions';
+import {
+  DEFAULT_CARD_MACHINE_FEE,
+  formatBRL,
+  formatDateBR,
+  isCardPaymentMethod,
+  roundMoney,
+} from '../lib/formatters';
+import { canManageFinancial } from '../lib/permissions';
+import {
+  cancelFinancialEntryTx,
+  createFinancialEntryTx,
+  settleFinancialEntryTx,
+  updateFinancialEntryTx,
+} from '../services/erpTransactions';
 import { FinancialCategory, FinancialEntry, PaymentMethod } from '../types/erp';
 
 const CATEGORIES: { value: FinancialCategory; label: string }[] = [
@@ -19,15 +31,26 @@ const CATEGORIES: { value: FinancialCategory; label: string }[] = [
 ];
 
 export function FinancialView() {
-  const { profile } = useAuth();
+  const { profile, effectiveRole, branch } = useAuth();
   const { financialEntries, sales, activeRegister } = useErpData();
+  const defaultCardFee = branch?.defaultCardFee ?? DEFAULT_CARD_MACHINE_FEE;
+  const canEdit = canManageFinancial(effectiveRole);
 
   const [tab, setTab] = useState<'PAGAR' | 'RECEBER' | 'DRE'>('PAGAR');
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'ATIVOS' | 'PENDENTE' | 'PAGO' | 'CANCELADO'>('ATIVOS');
+
   const [modalOpen, setModalOpen] = useState(false);
+  const [editingEntry, setEditingEntry] = useState<FinancialEntry | null>(null);
   const [settleTarget, setSettleTarget] = useState<FinancialEntry | null>(null);
+  const [cancelTarget, setCancelTarget] = useState<FinancialEntry | null>(null);
+  const [cancelReason, setCancelReason] = useState('Lançamento cancelado pelo usuário');
+
   const [settleMethod, setSettleMethod] = useState<PaymentMethod>('PIX');
   const [cardFee, setCardFee] = useState('0');
   const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
 
   const [form, setForm] = useState({
     kind: 'PAGAR' as 'PAGAR' | 'RECEBER',
@@ -36,6 +59,10 @@ export function FinancialView() {
     counterpartyName: '',
     amount: '',
     dueDate: new Date().toISOString().slice(0, 10),
+    status: 'PENDENTE' as 'PENDENTE' | 'PAGO' | 'ATRASADO',
+    paymentMethod: 'PIX' as PaymentMethod,
+    cardFeeAmount: '0',
+    reason: 'Atualização de lançamento financeiro',
   });
 
   const todayKey = new Date().toISOString().slice(0, 10);
@@ -46,14 +73,17 @@ export function FinancialView() {
     const descontos = roundMoney(validSales.reduce((acc, s) => acc + s.discount, 0));
     const receitaLiquida = roundMoney(receitaBruta - descontos);
     const cpv = roundMoney(validSales.reduce((acc, s) => acc + s.costTotal, 0));
+    const activeEntries = financialEntries.filter((f) => f.status !== 'CANCELADO');
     const despesasOperacionais = roundMoney(
-      financialEntries
-        .filter((f) => f.kind === 'PAGAR' && f.status !== 'CANCELADO')
-        .reduce((acc, f) => acc + f.amount, 0),
+      activeEntries.filter((f) => f.kind === 'PAGAR').reduce((acc, f) => acc + f.amount, 0),
     );
-    const taxasCartao = roundMoney(
-      financialEntries.reduce((acc, f) => acc + (f.cardFeeAmount || 0), 0),
+    const taxasCartaoVendas = roundMoney(
+      validSales.reduce((acc, s) => acc + (s.cardFeeTotal || 0), 0),
     );
+    const taxasCartaoTitulos = roundMoney(
+      activeEntries.reduce((acc, f) => acc + (f.cardFeeAmount || 0), 0),
+    );
+    const taxasCartao = roundMoney(taxasCartaoVendas + taxasCartaoTitulos);
     const resultadoOperacional = roundMoney(receitaLiquida - cpv - despesasOperacionais - taxasCartao);
     return {
       receitaBruta,
@@ -66,29 +96,125 @@ export function FinancialView() {
     };
   }, [sales, financialEntries]);
 
+  const tabStats = useMemo(() => {
+    if (tab === 'DRE') return { pending: 0, overdue: 0, paid: 0 };
+    const entries = financialEntries.filter((f) => f.kind === tab && f.status !== 'CANCELADO');
+    let pending = 0;
+    let overdue = 0;
+    let paid = 0;
+    for (const item of entries) {
+      if (item.status === 'PAGO') {
+        paid = roundMoney(paid + item.amount);
+      } else {
+        pending = roundMoney(pending + item.amount);
+        if (item.dueDate < todayKey || item.status === 'ATRASADO') {
+          overdue = roundMoney(overdue + item.amount);
+        }
+      }
+    }
+    return { pending, overdue, paid };
+  }, [financialEntries, tab, todayKey]);
+
   const listEntries = useMemo(() => {
     if (tab === 'DRE') return [];
-    return financialEntries.filter((f) => f.kind === tab);
-  }, [financialEntries, tab]);
+    const q = search.trim().toLowerCase();
+    return financialEntries.filter((f) => {
+      if (f.kind !== tab) return false;
+      if (statusFilter === 'ATIVOS' && f.status === 'CANCELADO') return false;
+      if (statusFilter === 'PENDENTE' && f.status !== 'PENDENTE' && f.status !== 'ATRASADO') return false;
+      if (statusFilter === 'PAGO' && f.status !== 'PAGO') return false;
+      if (statusFilter === 'CANCELADO' && f.status !== 'CANCELADO') return false;
+      if (!q) return true;
+      return (
+        f.description.toLowerCase().includes(q) ||
+        f.counterpartyName.toLowerCase().includes(q) ||
+        f.category.toLowerCase().includes(q)
+      );
+    });
+  }, [financialEntries, tab, statusFilter, search]);
 
-  const handleCreate = async (e: React.FormEvent) => {
+  const openCreateModal = () => {
+    setEditingEntry(null);
+    setModalError(null);
+    setForm({
+      kind: tab === 'RECEBER' ? 'RECEBER' : 'PAGAR',
+      category: tab === 'RECEBER' ? 'VENDA_PRAZO' : 'COMBUSTIVEL',
+      description: '',
+      counterpartyName: '',
+      amount: '',
+      dueDate: new Date().toISOString().slice(0, 10),
+      status: 'PENDENTE',
+      paymentMethod: 'PIX',
+      cardFeeAmount: '0',
+      reason: 'Cadastro de título financeiro',
+    });
+    setModalOpen(true);
+  };
+
+  const openEditModal = (item: FinancialEntry) => {
+    setEditingEntry(item);
+    setModalError(null);
+    const validMethods: PaymentMethod[] = ['PIX', 'DINHEIRO', 'TRANSFERENCIA', 'DEBITO', 'CREDITO'];
+    const method = validMethods.includes(item.paymentMethod as PaymentMethod)
+      ? (item.paymentMethod as PaymentMethod)
+      : 'PIX';
+    setForm({
+      kind: item.kind,
+      category: item.category,
+      description: item.description,
+      counterpartyName: item.counterpartyName,
+      amount: String(item.amount),
+      dueDate: item.dueDate,
+      status: item.status === 'CANCELADO' ? 'PENDENTE' : item.status,
+      paymentMethod: method,
+      cardFeeAmount: String(item.cardFeeAmount ?? 0),
+      reason: 'Correção / edição de lançamento financeiro',
+    });
+    setModalOpen(true);
+  };
+
+  const handleSaveEntry = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!profile) return;
     setBusy(true);
+    setModalError(null);
+    setFeedback(null);
     try {
-      await createFinancialEntryTx(
-        { uid: profile.uid, name: profile.name, role: profile.role },
-        {
+      const actor = { uid: profile.uid, name: profile.name, role: profile.role };
+      if (editingEntry) {
+        await updateFinancialEntryTx(
+          actor,
+          editingEntry.id,
+          {
+            kind: form.kind,
+            category: form.category,
+            description: form.description,
+            counterpartyName: form.counterpartyName,
+            amount: Number(form.amount),
+            dueDate: form.dueDate,
+            status: form.status,
+            paymentMethod: form.status === 'PAGO' ? form.paymentMethod : undefined,
+            cardFeeAmount: Number(form.cardFeeAmount || 0),
+          },
+          form.reason,
+        );
+        setFeedback(`Título "${form.description.trim()}" atualizado com sucesso.`);
+      } else {
+        await createFinancialEntryTx(actor, {
           kind: form.kind,
           category: form.category,
           description: form.description,
           counterpartyName: form.counterpartyName,
           amount: Number(form.amount),
           dueDate: form.dueDate,
-        },
-      );
+          cardFeeAmount: Number(form.cardFeeAmount || 0),
+        });
+        setFeedback(`Título "${form.description.trim()}" cadastrado com sucesso.`);
+      }
       setModalOpen(false);
-      setForm({ ...form, description: '', counterpartyName: '', amount: '' });
+      setEditingEntry(null);
+    } catch (err) {
+      setModalError(err instanceof Error ? err.message : 'Erro ao salvar lançamento financeiro.');
     } finally {
       setBusy(false);
     }
@@ -98,6 +224,8 @@ export function FinancialView() {
     e.preventDefault();
     if (!profile || !settleTarget) return;
     setBusy(true);
+    setModalError(null);
+    setFeedback(null);
     try {
       await settleFinancialEntryTx(
         { uid: profile.uid, name: profile.name, role: profile.role },
@@ -106,12 +234,65 @@ export function FinancialView() {
         Number(cardFee || 0),
         activeRegister?.id,
       );
+      setFeedback(`Título "${settleTarget.description}" baixado como PAGO.`);
       setSettleTarget(null);
       setCardFee('0');
+    } catch (err) {
+      setModalError(err instanceof Error ? err.message : 'Erro ao liquidar título.');
     } finally {
       setBusy(false);
     }
   };
+
+  const handleCancelEntry = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profile || !cancelTarget) return;
+    setBusy(true);
+    setModalError(null);
+    setFeedback(null);
+    try {
+      await cancelFinancialEntryTx(
+        { uid: profile.uid, name: profile.name, role: profile.role },
+        cancelTarget.id,
+        cancelReason,
+      );
+      setFeedback(`Título "${cancelTarget.description}" cancelado.`);
+      setCancelTarget(null);
+    } catch (err) {
+      setModalError(err instanceof Error ? err.message : 'Erro ao cancelar título.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const categoryLabel = (cat: FinancialCategory) =>
+    CATEGORIES.find((c) => c.value === cat)?.label || cat;
+
+  const statusBadge = (item: FinancialEntry) => {
+    if (item.status === 'CANCELADO') {
+      return <span className="text-[#64748B] line-through font-medium">Cancelado</span>;
+    }
+    if (item.status === 'PAGO') {
+      return (
+        <span className="inline-flex items-center gap-1 text-[#16A36A] font-medium">
+          <CheckCircle2 className="w-3.5 h-3.5" /> Pago ({item.paymentMethod || 'Liquidado'})
+        </span>
+      );
+    }
+    if (item.status === 'ATRASADO' || item.dueDate < todayKey) {
+      return <span className="text-[#DC3545] font-semibold">Vencido</span>;
+    }
+    return <span className="text-[#C2570D] font-medium">Pendente</span>;
+  };
+
+  const statusOptions: { id: typeof statusFilter; label: string }[] = [
+    { id: 'ATIVOS', label: 'Ativos' },
+    { id: 'PENDENTE', label: 'Em Aberto' },
+    { id: 'PAGO', label: 'Pagos' },
+    { id: 'CANCELADO', label: 'Cancelados' },
+  ];
+
+  const canModifyEntry = (status: FinancialEntry['status']) => canEdit && status !== 'CANCELADO';
 
   return (
     <div className="space-y-6">
@@ -119,41 +300,107 @@ export function FinancialView() {
         <div>
           <h2 className="text-xl font-bold text-[#10243A]">Financeiro e Resultado Operacional</h2>
           <p className="text-sm text-[#64748B]">
-            Contas a pagar, contas a receber, taxas de cartão e demonstrativo operacional (faturamento nunca confundido com lucro).
+            Contas a pagar, contas a receber, edição rápida de títulos, taxas de cartão e demonstrativo operacional.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            setForm({ ...form, kind: tab === 'RECEBER' ? 'RECEBER' : 'PAGAR' });
-            setModalOpen(true);
-          }}
-          className="inline-flex items-center gap-2 px-4 py-2 bg-[#1769AA] text-white text-sm font-medium rounded-lg hover:bg-[#13558A] cursor-pointer"
-        >
-          <Plus className="w-4 h-4" /> Novo Lançamento
-        </button>
+        {canEdit && (
+          <button
+            type="button"
+            onClick={openCreateModal}
+            className="inline-flex items-center gap-2 px-4 py-2 bg-[#1769AA] text-white text-sm font-medium rounded-lg hover:bg-[#13558A] cursor-pointer"
+          >
+            <Plus className="w-4 h-4" /> Novo Lançamento
+          </button>
+        )}
       </div>
 
-      <div className="flex items-center gap-1 p-1 bg-white border border-[#E2E8F0] rounded-lg w-fit">
-        {(
-          [
-            ['PAGAR', 'Contas a Pagar'],
-            ['RECEBER', 'Contas a Receber'],
-            ['DRE', 'Demonstrativo Operacional'],
-          ] as const
-        ).map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            onClick={() => setTab(id)}
-            className={`px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
-              tab === id ? 'bg-[#10243A] text-white' : 'text-[#475569]'
-            }`}
-          >
-            {label}
+      {feedback && (
+        <div className="p-3 bg-[#1769AA]/10 border border-[#1769AA]/25 rounded-lg text-xs text-[#10243A] font-medium flex items-center justify-between gap-2">
+          <span>{feedback}</span>
+          <button type="button" onClick={() => setFeedback(null)} className="text-[#64748B] hover:text-[#10243A] cursor-pointer">
+            <X className="w-4 h-4" />
           </button>
-        ))}
+        </div>
+      )}
+
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="flex items-center gap-1 p-1 bg-white border border-[#E2E8F0] rounded-lg w-fit">
+          {(
+            [
+              ['PAGAR', 'Contas a Pagar'],
+              ['RECEBER', 'Contas a Receber'],
+              ['DRE', 'Demonstrativo Operacional'],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setTab(id)}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
+                tab === id ? 'bg-[#10243A] text-white' : 'text-[#475569]'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {tab !== 'DRE' && (
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-[#94A3B8] absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Buscar descrição ou contraparte..."
+                className="pl-8 pr-3 py-1.5 text-xs bg-white border border-[#E2E8F0] rounded-lg focus:outline-none focus:border-[#1769AA]"
+              />
+            </div>
+            <div className="flex items-center gap-1 p-0.5 bg-white border border-[#E2E8F0] rounded-lg">
+              {statusOptions.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setStatusFilter(opt.id)}
+                  className={`px-2.5 py-1 text-[11px] font-medium rounded-md cursor-pointer ${
+                    statusFilter === opt.id ? 'bg-[#1769AA] text-white' : 'text-[#475569] hover:text-[#10243A]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
+
+      {tab !== 'DRE' && (
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="bg-white border border-[#E2E8F0] rounded-xl p-4">
+            <p className="text-[11px] text-[#64748B] font-medium">
+              {tab === 'PAGAR' ? 'Total a Pagar (Em Aberto)' : 'Total a Receber (Em Aberto)'}
+            </p>
+            <p className="text-lg font-bold font-mono-tabular text-[#C2570D] mt-1">
+              {formatBRL(tabStats.pending)}
+            </p>
+          </div>
+          <div className="bg-white border border-[#E2E8F0] rounded-xl p-4">
+            <p className="text-[11px] text-[#64748B] font-medium">Títulos Vencidos</p>
+            <p className="text-lg font-bold font-mono-tabular text-[#DC3545] mt-1">
+              {formatBRL(tabStats.overdue)}
+            </p>
+          </div>
+          <div className="bg-white border border-[#E2E8F0] rounded-xl p-4">
+            <p className="text-[11px] text-[#64748B] font-medium">
+              {tab === 'PAGAR' ? 'Total Pago' : 'Total Recebido'}
+            </p>
+            <p className="text-lg font-bold font-mono-tabular text-[#16A36A] mt-1">
+              {formatBRL(tabStats.paid)}
+            </p>
+          </div>
+        </div>
+      )}
 
       {tab === 'DRE' ? (
         <div className="bg-white border border-[#E2E8F0] rounded-xl p-6 max-w-2xl space-y-3 text-sm">
@@ -203,55 +450,79 @@ export function FinancialView() {
                   <th className="text-left px-4 py-3 font-medium">Contraparte</th>
                   <th className="text-right px-4 py-3 font-medium">Valor</th>
                   <th className="text-left px-4 py-3 font-medium">Situação</th>
-                  <th className="text-right px-4 py-3 font-medium">Ação</th>
+                  <th className="text-right px-4 py-3 font-medium">Ações</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#F1F5F9]">
                 {listEntries.length === 0 ? (
                   <tr>
                     <td colSpan={7} className="px-4 py-8 text-center text-[#64748B]">
-                      Nenhum título cadastrado em {tab === 'PAGAR' ? 'Contas a Pagar' : 'Contas a Receber'}.
+                      Nenhum título encontrado em {tab === 'PAGAR' ? 'Contas a Pagar' : 'Contas a Receber'}.
                     </td>
                   </tr>
                 ) : (
-                  listEntries.map((item) => {
-                    const overdue = item.status === 'PENDENTE' && item.dueDate < todayKey;
-                    return (
-                      <tr key={item.id} className="hover:bg-[#F8FAFC]">
-                        <td className="px-4 py-3 font-mono-tabular text-[#475569]">
-                          {formatDateBR(item.dueDate)}
-                        </td>
-                        <td className="px-4 py-3 font-semibold text-[#10243A]">{item.description}</td>
-                        <td className="px-4 py-3 text-[#475569]">{item.category}</td>
-                        <td className="px-4 py-3 text-[#334155]">{item.counterpartyName}</td>
-                        <td className="px-4 py-3 text-right font-mono-tabular font-bold text-[#10243A]">
-                          {formatBRL(item.amount)}
-                        </td>
-                        <td className="px-4 py-3">
-                          {item.status === 'PAGO' ? (
-                            <span className="inline-flex items-center gap-1 text-[#16A36A] font-medium">
-                              <CheckCircle2 className="w-3.5 h-3.5" /> Pago ({item.paymentMethod})
-                            </span>
-                          ) : overdue ? (
-                            <span className="text-[#DC3545] font-semibold">Vencido</span>
-                          ) : (
-                            <span className="text-[#C2570D] font-medium">Pendente</span>
-                          )}
-                        </td>
-                        <td className="px-4 py-3 text-right">
-                          {item.status === 'PENDENTE' && (
+                  listEntries.map((item) => (
+                    <tr key={item.id} className="hover:bg-[#F8FAFC]">
+                      <td className="px-4 py-3 font-mono-tabular text-[#475569] whitespace-nowrap">
+                        {formatDateBR(item.dueDate)}
+                      </td>
+                      <td className="px-4 py-3 font-semibold text-[#10243A]">
+                        {item.description}
+                        {(item.cardFeeAmount ?? 0) > 0 && (
+                          <span className="block text-[11px] font-normal text-[#64748B] font-mono-tabular">
+                            Taxa/Tarifa: {formatBRL(item.cardFeeAmount || 0)}
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-[#475569]">{categoryLabel(item.category)}</td>
+                      <td className="px-4 py-3 text-[#334155]">{item.counterpartyName}</td>
+                      <td className="px-4 py-3 text-right font-mono-tabular font-bold text-[#10243A] whitespace-nowrap">
+                        {formatBRL(item.amount)}
+                      </td>
+                      <td className="px-4 py-3 whitespace-nowrap">{statusBadge(item)}</td>
+                      <td className="px-4 py-3 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          {canModifyEntry(item.status) && (
                             <button
                               type="button"
-                              onClick={() => setSettleTarget(item)}
-                              className="px-2.5 py-1 text-xs font-medium bg-[#16A36A] text-white rounded-md cursor-pointer"
+                              onClick={() => openEditModal(item)}
+                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-[#1769AA] bg-[#1769AA]/10 hover:bg-[#1769AA]/20 rounded-md cursor-pointer"
+                            >
+                              <Edit3 className="w-3 h-3" /> Editar
+                            </button>
+                          )}
+                          {canEdit && (item.status === 'PENDENTE' || item.status === 'ATRASADO') && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setModalError(null);
+                                setSettleMethod('PIX');
+                                setCardFee('0');
+                                setSettleTarget(item);
+                              }}
+                              className="px-2.5 py-1 text-[11px] font-medium bg-[#16A36A] text-white rounded-md hover:bg-[#138A58] cursor-pointer"
                             >
                               Dar Baixa
                             </button>
                           )}
-                        </td>
-                      </tr>
-                    );
-                  })
+                          {canModifyEntry(item.status) && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setModalError(null);
+                                setCancelReason('Lançamento cancelado pelo usuário');
+                                setCancelTarget(item);
+                              }}
+                              title="Cancelar título"
+                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[#DC3545] hover:bg-[#DC3545]/10 rounded-md cursor-pointer"
+                            >
+                              <Ban className="w-3 h-3" /> Cancelar
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))
                 )}
               </tbody>
             </table>
@@ -260,15 +531,31 @@ export function FinancialView() {
       )}
 
       {modalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-          <div className="bg-white border border-[#E2E8F0] rounded-xl max-w-md w-full p-6">
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white border border-[#E2E8F0] rounded-xl max-w-lg w-full p-6 my-8">
             <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-3 mb-4">
-              <h3 className="text-base font-bold text-[#10243A]">Novo Título Financeiro</h3>
-              <button type="button" onClick={() => setModalOpen(false)} className="cursor-pointer">
+              <h3 className="text-base font-bold text-[#10243A]">
+                {editingEntry ? 'Editar Título Financeiro' : 'Novo Título Financeiro'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  setModalOpen(false);
+                  setEditingEntry(null);
+                }}
+                className="cursor-pointer"
+              >
                 <X className="w-5 h-5 text-[#64748B]" />
               </button>
             </div>
-            <form onSubmit={handleCreate} className="space-y-3 text-xs">
+
+            {modalError && (
+              <div className="mb-3 p-2.5 rounded-lg bg-[#DC3545]/10 border border-[#DC3545]/25 text-xs text-[#DC3545]">
+                {modalError}
+              </div>
+            )}
+
+            <form onSubmit={handleSaveEntry} className="space-y-3 text-xs">
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block font-medium text-[#334155] mb-1">Tipo</label>
@@ -301,6 +588,7 @@ export function FinancialView() {
                 <input
                   type="text"
                   required
+                  minLength={3}
                   value={form.description}
                   onChange={(e) => setForm({ ...form, description: e.target.value })}
                   className="w-full px-3 py-2 text-sm border border-[#CBD5E1] rounded-lg"
@@ -311,6 +599,7 @@ export function FinancialView() {
                 <input
                   type="text"
                   required
+                  minLength={2}
                   value={form.counterpartyName}
                   onChange={(e) => setForm({ ...form, counterpartyName: e.target.value })}
                   className="w-full px-3 py-2 text-sm border border-[#CBD5E1] rounded-lg"
@@ -340,10 +629,72 @@ export function FinancialView() {
                   />
                 </div>
               </div>
+
+              {editingEntry && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-[#F1F5F9]">
+                  <div>
+                    <label className="block font-medium text-[#334155] mb-1">Situação</label>
+                    <select
+                      value={form.status}
+                      onChange={(e) =>
+                        setForm({ ...form, status: e.target.value as 'PENDENTE' | 'PAGO' | 'ATRASADO' })
+                      }
+                      className="w-full px-3 py-2 text-sm border border-[#CBD5E1] rounded-lg bg-white"
+                    >
+                      <option value="PENDENTE">Pendente</option>
+                      <option value="ATRASADO">Em Atraso</option>
+                      <option value="PAGO">Pago</option>
+                    </select>
+                  </div>
+                  {form.status === 'PAGO' && (
+                    <div>
+                      <label className="block font-medium text-[#334155] mb-1">Meio de Pgto</label>
+                      <select
+                        value={form.paymentMethod}
+                        onChange={(e) => setForm({ ...form, paymentMethod: e.target.value as PaymentMethod })}
+                        className="w-full px-3 py-2 text-sm border border-[#CBD5E1] rounded-lg bg-white"
+                      >
+                        <option value="PIX">Pix</option>
+                        <option value="DINHEIRO">Dinheiro</option>
+                        <option value="TRANSFERENCIA">Transferência</option>
+                        <option value="DEBITO">Cartão Débito</option>
+                        <option value="CREDITO">Cartão Crédito</option>
+                      </select>
+                    </div>
+                  )}
+                  <div>
+                    <label className="block font-medium text-[#334155] mb-1">Taxa Cartão (R$)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={form.cardFeeAmount}
+                      onChange={(e) => setForm({ ...form, cardFeeAmount: e.target.value })}
+                      className="w-full px-3 py-2 text-sm border border-[#CBD5E1] rounded-lg font-mono-tabular"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {editingEntry && (
+                <div>
+                  <label className="block font-medium text-[#334155] mb-1">Motivo da edição</label>
+                  <input
+                    type="text"
+                    value={form.reason}
+                    onChange={(e) => setForm({ ...form, reason: e.target.value })}
+                    className="w-full px-3 py-2 text-sm border border-[#CBD5E1] rounded-lg"
+                  />
+                </div>
+              )}
+
               <div className="flex justify-end gap-2 pt-3 border-t border-[#E2E8F0]">
                 <button
                   type="button"
-                  onClick={() => setModalOpen(false)}
+                  onClick={() => {
+                    setModalOpen(false);
+                    setEditingEntry(null);
+                  }}
                   className="px-4 py-2 text-xs border border-[#CBD5E1] rounded-lg cursor-pointer"
                 >
                   Cancelar
@@ -351,9 +702,9 @@ export function FinancialView() {
                 <button
                   type="submit"
                   disabled={busy}
-                  className="px-4 py-2 text-xs bg-[#1769AA] text-white rounded-lg cursor-pointer"
+                  className="px-4 py-2 text-xs bg-[#1769AA] text-white rounded-lg cursor-pointer disabled:opacity-60"
                 >
-                  {busy ? 'Salvando...' : 'Salvar Título'}
+                  {busy ? 'Salvando...' : editingEntry ? 'Salvar Alterações' : 'Salvar Título'}
                 </button>
               </div>
             </form>
@@ -368,12 +719,21 @@ export function FinancialView() {
             <p className="text-xs text-[#475569]">
               Valor: <strong className="font-mono-tabular">{formatBRL(settleTarget.amount)}</strong>
             </p>
+            {modalError && (
+              <div className="p-2.5 rounded-lg bg-[#DC3545]/10 border border-[#DC3545]/25 text-xs text-[#DC3545]">
+                {modalError}
+              </div>
+            )}
             <form onSubmit={handleSettle} className="space-y-3 text-xs">
               <div>
                 <label className="block font-medium text-[#334155] mb-1">Meio de Pagamento</label>
                 <select
                   value={settleMethod}
-                  onChange={(e) => setSettleMethod(e.target.value as PaymentMethod)}
+                  onChange={(e) => {
+                    const nextMethod = e.target.value as PaymentMethod;
+                    setSettleMethod(nextMethod);
+                    setCardFee(isCardPaymentMethod(nextMethod) ? String(defaultCardFee) : '0');
+                  }}
                   className="w-full px-3 py-2 text-sm border border-[#CBD5E1] rounded-lg bg-white"
                 >
                   <option value="PIX">Pix</option>
@@ -405,9 +765,54 @@ export function FinancialView() {
                 <button
                   type="submit"
                   disabled={busy}
-                  className="px-4 py-2 text-xs bg-[#16A36A] text-white rounded-lg cursor-pointer"
+                  className="px-4 py-2 text-xs bg-[#16A36A] text-white rounded-lg cursor-pointer disabled:opacity-60"
                 >
                   {busy ? 'Confirmando...' : 'Confirmar Liquidação'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {cancelTarget && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-[#E2E8F0] rounded-xl max-w-md w-full p-6 space-y-4">
+            <h3 className="text-base font-bold text-[#10243A]">Cancelar Título Financeiro</h3>
+            <p className="text-xs text-[#475569]">
+              Deseja cancelar <strong>{cancelTarget.description}</strong> ({formatBRL(cancelTarget.amount)})? O título não entrará mais nos totais nem no DRE.
+            </p>
+            {modalError && (
+              <div className="p-2.5 rounded-lg bg-[#DC3545]/10 border border-[#DC3545]/25 text-xs text-[#DC3545]">
+                {modalError}
+              </div>
+            )}
+            <form onSubmit={handleCancelEntry} className="space-y-3 text-xs">
+              <div>
+                <label className="block font-medium text-[#334155] mb-1">Motivo do cancelamento</label>
+                <input
+                  type="text"
+                  required
+                  minLength={3}
+                  value={cancelReason}
+                  onChange={(e) => setCancelReason(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-[#CBD5E1] rounded-lg"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-3 border-t border-[#E2E8F0]">
+                <button
+                  type="button"
+                  onClick={() => setCancelTarget(null)}
+                  className="px-4 py-2 text-xs border border-[#CBD5E1] rounded-lg cursor-pointer"
+                >
+                  Voltar
+                </button>
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="px-4 py-2 text-xs bg-[#DC3545] text-white rounded-lg cursor-pointer disabled:opacity-60"
+                >
+                  {busy ? 'Cancelando...' : 'Confirmar Cancelamento'}
                 </button>
               </div>
             </form>

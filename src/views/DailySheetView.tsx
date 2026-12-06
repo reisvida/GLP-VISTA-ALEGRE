@@ -7,11 +7,13 @@ import {
   Plus,
   RefreshCw,
   Save,
+  Truck,
   X,
 } from 'lucide-react';
+import { ProductEntryModal } from '../components/stock/ProductEntryModal';
 import { useAuth } from '../contexts/AuthContext';
 import { useErpData } from '../contexts/ErpDataContext';
-import { formatBRL, formatDateBR, roundMoney, toSaoPauloDateKey } from '../lib/formatters';
+import { formatBRL, formatDateBR, getSaleNetProfit, roundMoney, toSaoPauloDateKey } from '../lib/formatters';
 import { exportCSV, exportDailySheetPDF } from '../lib/pdfExport';
 import { createFinancialEntryTx, saveDailySheetTx } from '../services/erpTransactions';
 import {
@@ -94,6 +96,8 @@ export function DailySheetView() {
 
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [entryModalOpen, setEntryModalOpen] = useState(false);
+  const [syncAfterEntry, setSyncAfterEntry] = useState(false);
   const [expenseModalOpen, setExpenseModalOpen] = useState(false);
   const [expenseForm, setExpenseForm] = useState({
     category: 'OUTRAS_DESPESAS' as FinancialCategory,
@@ -212,12 +216,12 @@ export function DailySheetView() {
       };
     });
 
-    // Portaria (vendas presenciais no balcão)
+    // Portaria (vendas presenciais no balcão, já descontando taxa de cartão)
     const portariaSales = daySales.filter((s) => s.channel === 'PRESENCIAL');
     let p13PortariaCount = 0;
     let portariaProfitCalc = 0;
     for (const s of portariaSales) {
-      portariaProfitCalc = roundMoney(portariaProfitCalc + (s.total - s.costTotal));
+      portariaProfitCalc = roundMoney(portariaProfitCalc + getSaleNetProfit(s));
       for (const item of s.items) {
         if (item.category === 'GLP_P13') p13PortariaCount += item.quantity;
       }
@@ -233,7 +237,7 @@ export function DailySheetView() {
       const slot = driverBuckets.get(dKey) ?? emptyDriverSlot(dName, del.driverId);
 
       slot.salesTotal = roundMoney(slot.salesTotal + s.total);
-      slot.profitTotal = roundMoney(slot.profitTotal + (s.total - s.costTotal));
+      slot.profitTotal = roundMoney(slot.profitTotal + getSaleNetProfit(s));
 
       for (const item of s.items) {
         if (item.category === 'GLP_P13') {
@@ -327,6 +331,12 @@ export function DailySheetView() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedDate, savedSheet?.id]);
 
+  useEffect(() => {
+    if (!syncAfterEntry) return;
+    setStockLines(computedFromErp.nextStockLines);
+    setSyncAfterEntry(false);
+  }, [syncAfterEntry, computedFromErp.nextStockLines]);
+
   // Relatório de vendas total por linha do papel
   const salesReportSummary = useMemo(() => {
     const counts: Record<string, { label: string; qty: number; amount: number }> = {
@@ -378,10 +388,14 @@ export function DailySheetView() {
       daySales.map((s) => {
         const del = dayDeliveries.get(s.id);
         const qty = s.items.reduce((acc, i) => acc + i.quantity, 0);
-        const pg =
+        const pgBase =
           s.payments.length > 0
             ? s.payments.map((p) => PAYMENT_SHORT[p.method] || p.method).join('+')
             : 'PRAZO';
+        const pg =
+          (s.cardFeeTotal || 0) > 0
+            ? `${pgBase} (-${formatBRL(s.cardFeeTotal || 0)})`
+            : pgBase;
         const customerOrAddress = del
           ? `${del.address} (${del.neighborhood}) — ${s.customerName}`
           : `${s.customerName} (${s.channel})`;
@@ -392,7 +406,7 @@ export function DailySheetView() {
           price: s.total,
           pg,
           customerOrAddress,
-          profit: roundMoney(s.total - s.costTotal),
+          profit: getSaleNetProfit(s),
         };
       }),
     [daySales, dayDeliveries],
@@ -412,7 +426,7 @@ export function DailySheetView() {
     const nonDeliverySalesProfit = roundMoney(
       daySales
         .filter((s) => s.channel !== 'PRESENCIAL' && !dayDeliveries.has(s.id))
-        .reduce((acc, s) => acc + (s.total - s.costTotal), 0),
+        .reduce((acc, s) => acc + getSaleNetProfit(s), 0),
     );
 
     const totalGrossProfit = roundMoney(portariaProfVal + driversProfitSum + nonDeliverySalesProfit);
@@ -581,6 +595,13 @@ export function DailySheetView() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setEntryModalOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold bg-[#F47721] hover:bg-[#DC6616] text-white rounded-lg cursor-pointer"
+          >
+            <Truck className="w-3.5 h-3.5" /> Entrada de Produto
+          </button>
           <button
             type="button"
             onClick={applyErpSync}
@@ -867,6 +888,34 @@ export function DailySheetView() {
                   className="w-full px-3 py-2 text-sm font-bold font-mono-tabular text-[#16A36A] border border-[#16A36A]/40 rounded-lg bg-[#16A36A]/5"
                 />
               </div>
+            </div>
+          </div>
+
+          <div className="bg-white border border-[#E2E8F0] rounded-xl p-5 space-y-3">
+            <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-2">
+              <h3 className="text-xs font-bold text-[#10243A]">
+                ENTRADA DE PRODUTO (CARGA DO DIA)
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEntryModalOpen(true)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold bg-[#16A36A] text-white rounded-md hover:bg-[#15803D] cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" /> Lançar Entrada
+              </button>
+            </div>
+            <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 text-xs">
+              {stockLines.map((line) => (
+                <div
+                  key={line.key}
+                  className="p-2.5 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] text-center"
+                >
+                  <span className="block text-[10px] font-bold text-[#64748B]">{line.label}</span>
+                  <span className="text-base font-bold font-mono-tabular text-[#16A36A]">
+                    +{line.entriesQty}
+                  </span>
+                </div>
+              ))}
             </div>
           </div>
 
@@ -1166,6 +1215,15 @@ export function DailySheetView() {
           </div>
         </div>
       )}
+
+      <ProductEntryModal
+        open={entryModalOpen}
+        onClose={() => setEntryModalOpen(false)}
+        onSuccess={(msg) => {
+          setSyncAfterEntry(true);
+          setFeedback(msg);
+        }}
+      />
     </div>
   );
 }

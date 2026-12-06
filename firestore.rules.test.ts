@@ -69,3 +69,16 @@ test('firestore.rules protege daily_sheets com RBAC, listas limitadas e bloqueio
   assert.ok(rulesContent.includes('data.drivers.size() <= 8'));
   assert.match(rulesContent, /match \/daily_sheets\/\{sheetId\}[\s\S]*allow delete: if false;/);
 });
+
+test('firestore.rules valida defaultCardFee em branches e cardFeeTotal/netTotal em sales', () => {
+  assert.ok(rulesContent.includes("'defaultCardFee'"));
+  assert.ok(rulesContent.includes('cardFeeTotal'));
+  assert.ok(rulesContent.includes('netTotal'));
+});
+
+test('firestore.rules permite editar títulos em financial_entries mantendo imutabilidade de origem', () => {
+  assert.match(
+    rulesContent,
+    /match \/financial_entries\/\{entryId\}[\s\S]*'kind', 'category', 'description', 'counterpartyName', 'amount'/
+  );
+});
