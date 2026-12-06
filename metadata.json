@@ -1,0 +1,6 @@
+{
+  "name": "REIS GÁS PRO",
+  "description": "Sistema ERP profissional para gestão comercial, operacional, financeira, logística e fiscal de depósitos de GLP.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,1050 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Rede de segurança padrão: bloqueia qualquer caminho não declarado explicitamente
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // PRIMITIVAS GLOBAIS E CONTROLE DE IDENTIDADE (RBAC)
+    // =========================================================================
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isVerified() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedOwner() {
+      return isVerified() && request.auth.token.email == 'diegofrritas.1@gmail.com';
+    }
+
+    function hasUserProfile() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function currentUserDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function currentRole() {
+      return isBootstrappedOwner()
+        ? 'OWNER'
+        : (isVerified() && hasUserProfile() && currentUserDoc().active == true
+            ? currentUserDoc().role
+            : 'NONE');
+    }
+
+    function isActiveStaff() {
+      return isBootstrappedOwner() || (
+        isVerified() &&
+        hasUserProfile() &&
+        currentUserDoc().active == true &&
+        currentUserDoc().role in ['OWNER', 'MANAGER', 'CASHIER', 'STOCK', 'SALESPERSON', 'DRIVER']
+      );
+    }
+
+    function isOwner() {
+      return isBootstrappedOwner() || (isVerified() && currentRole() == 'OWNER');
+    }
+
+    function isManagerOrOwner() {
+      return isOwner() || (isVerified() && currentRole() == 'MANAGER');
+    }
+
+    function hasAnyRole(roles) {
+      return isOwner() || (isVerified() && currentRole() in roles);
+    }
+
+    function isValidTimestampOnCreate(data) {
+      return data.createdAt == request.time && data.updatedAt == request.time;
+    }
+
+    function isValidTimestampOnUpdate(data) {
+      return data.updatedAt == request.time;
+    }
+
+    // =========================================================================
+    // VALIDADORES DE ENTIDADES (ZERO ACESSO A resource/existing AQUI DENTRO)
+    // =========================================================================
+
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'name', 'email', 'role', 'branchId', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'name', 'email', 'phone', 'role', 'branchId', 'active', 'lastActivityAt', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 160
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 30))
+        && data.role in ['OWNER', 'MANAGER', 'CASHIER', 'STOCK', 'SALESPERSON', 'DRIVER', 'PENDING']
+        && data.branchId == 'vista-alegre-gas'
+        && data.active is bool
+        && (!('lastActivityAt' in data) || data.lastActivityAt is timestamp)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBranch(data) {
+      return data.keys().hasAll(['id', 'companyName', 'branchName', 'taxRegime', 'fiscalEnvironment', 'fiscalValidated', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'companyName', 'branchName', 'cnpj', 'stateRegistration', 'taxRegime', 'cnae', 'address', 'city', 'uf', 'phone', 'fiscalEnvironment', 'fiscalValidated', 'fiscalProvider', 'defaultNcm', 'defaultCfop', 'defaultCest', 'defaultCsosn', 'createdAt', 'updatedAt'])
+        && data.id == 'vista-alegre-gas'
+        && data.companyName is string && data.companyName.size() >= 2 && data.companyName.size() <= 160
+        && data.branchName is string && data.branchName.size() >= 2 && data.branchName.size() <= 120
+        && (!('cnpj' in data) || (data.cnpj is string && data.cnpj.size() <= 20))
+        && (!('stateRegistration' in data) || (data.stateRegistration is string && data.stateRegistration.size() <= 30))
+        && data.taxRegime in ['SIMPLES_NACIONAL', 'LUCRO_PRESUMIDO', 'LUCRO_REAL', 'NAO_DEFINIDO']
+        && (!('cnae' in data) || (data.cnae is string && data.cnae.size() <= 20))
+        && (!('address' in data) || (data.address is string && data.address.size() <= 240))
+        && (!('city' in data) || (data.city is string && data.city.size() <= 80))
+        && (!('uf' in data) || (data.uf is string && data.uf.size() <= 2))
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 30))
+        && data.fiscalEnvironment in ['HOMOLOGACAO', 'PRODUCAO']
+        && data.fiscalValidated is bool
+        && (!('fiscalProvider' in data) || (data.fiscalProvider is string && data.fiscalProvider.size() <= 80))
+        && (!('defaultNcm' in data) || (data.defaultNcm is string && data.defaultNcm.size() <= 20))
+        && (!('defaultCfop' in data) || (data.defaultCfop is string && data.defaultCfop.size() <= 20))
+        && (!('defaultCest' in data) || (data.defaultCest is string && data.defaultCest.size() <= 20))
+        && (!('defaultCsosn' in data) || (data.defaultCsosn is string && data.defaultCsosn.size() <= 20))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProduct(data) {
+      return data.keys().hasAll([
+          'id', 'branchId', 'name', 'sku', 'category', 'costPrice', 'salePrice',
+          'minStock', 'unit', 'status', 'isCylinderControlled', 'fullQty', 'emptyQty',
+          'damagedQty', 'maintenanceQty', 'withCustomersQty', 'withSuppliersQty',
+          'depotOwnedQty', 'thirdPartyQty', 'isDemo', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'branchId', 'name', 'sku', 'barcode', 'category', 'costPrice', 'salePrice',
+          'minStock', 'unit', 'status', 'isCylinderControlled', 'fullQty', 'emptyQty',
+          'damagedQty', 'maintenanceQty', 'withCustomersQty', 'withSuppliersQty',
+          'depotOwnedQty', 'thirdPartyQty', 'isDemo', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id.size() <= 64
+        && data.branchId == 'vista-alegre-gas'
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.sku is string && data.sku.size() >= 1 && data.sku.size() <= 40
+        && (!('barcode' in data) || (data.barcode is string && data.barcode.size() <= 40))
+        && data.category in ['GLP_P13', 'GLP_P20', 'GLP_P45', 'AGUA', 'GARRAFA', 'REGULADOR', 'MANGUEIRA', 'KIT_INSTALACAO', 'VASILHAME', 'ACESSORIO', 'OUTRO']
+        && data.costPrice is number && data.costPrice >= 0
+        && data.salePrice is number && data.salePrice >= 0
+        && data.minStock is number && data.minStock >= 0
+        && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 16
+        && data.status in ['ATIVO', 'INATIVO']
+        && data.isCylinderControlled is bool
+        && data.fullQty is number && data.fullQty >= 0
+        && data.emptyQty is number && data.emptyQty >= 0
+        && data.damagedQty is number && data.damagedQty >= 0
+        && data.maintenanceQty is number && data.maintenanceQty >= 0
+        && data.withCustomersQty is number && data.withCustomersQty >= 0
+        && data.withSuppliersQty is number && data.withSuppliersQty >= 0
+        && data.depotOwnedQty is number && data.depotOwnedQty >= 0
+        && data.thirdPartyQty is number && data.thirdPartyQty >= 0
+        && data.isDemo is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStockMovement(data) {
+      return data.keys().hasAll([
+          'id', 'branchId', 'productId', 'productName', 'movementType',
+          'containerState', 'quantity', 'origin', 'destination', 'reason',
+          'userId', 'userName', 'isDemo', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'branchId', 'productId', 'productName', 'movementType',
+          'containerState', 'quantity', 'origin', 'destination', 'reason',
+          'userId', 'userName', 'referenceId', 'isDemo', 'createdAt'
+        ])
+        && data.id is string && data.id.size() <= 64
+        && data.branchId == 'vista-alegre-gas'
+        && data.productId is string && data.productId.size() >= 1 && data.productId.size() <= 64
+        && data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 120
+        && data.movementType in ['ENTRADA', 'SAIDA', 'DEVOLUCAO', 'AJUSTE', 'INVENTARIO', 'ESTORNO', 'TROCA_VASILHAME']
+        && data.containerState in ['CHEIO', 'VAZIO', 'DANIFICADO', 'MANUTENCAO', 'COM_CLIENTE', 'COM_FORNECEDOR', 'UNITARIO']
+        && data.quantity is number && data.quantity > 0
+        && data.origin is string && data.origin.size() >= 1 && data.origin.size() <= 120
+        && data.destination is string && data.destination.size() >= 1 && data.destination.size() <= 120
+        && data.reason is string && data.reason.size() >= 3 && data.reason.size() <= 240
+        && data.userId == request.auth.uid
+        && data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 120
+        && (!('referenceId' in data) || (data.referenceId is string && data.referenceId.size() <= 64))
+        && data.isDemo is bool
+        && data.createdAt == request.time;
+    }
+
+    function isValidCustomer(data) {
+      return data.keys().hasAll([
+          'id', 'branchId', 'personType', 'customerSegment', 'name', 'phone',
+          'street', 'neighborhood', 'city', 'totalSpent', 'ordersCount',
+          'active', 'isDemo', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'branchId', 'personType', 'customerSegment', 'name', 'tradeName',
+          'document', 'stateRegistration', 'phone', 'email', 'street', 'neighborhood',
+          'city', 'state', 'zipCode', 'notes', 'origin', 'campaign',
+          'reorderIntervalDays', 'lastPurchaseAt', 'totalSpent', 'ordersCount',
+          'active', 'isDemo', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id.size() <= 64
+        && data.branchId == 'vista-alegre-gas'
+        && data.personType in ['PF', 'PJ']
+        && data.customerSegment in ['RESIDENCIAL', 'COMERCIAL']
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 140
+        && (!('tradeName' in data) || (data.tradeName is string && data.tradeName.size() <= 140))
+        && (!('document' in data) || (data.document is string && data.document.size() <= 24))
+        && (!('stateRegistration' in data) || (data.stateRegistration is string && data.stateRegistration.size() <= 30))
+        && data.phone is string && data.phone.size() >= 6 && data.phone.size() <= 30
+        && (!('email' in data) || (data.email is string && data.email.size() <= 160))
+        && data.street is string && data.street.size() >= 2 && data.street.size() <= 200
+        && data.neighborhood is string && data.neighborhood.size() >= 1 && data.neighborhood.size() <= 100
+        && data.city is string && data.city.size() >= 2 && data.city.size() <= 80
+        && (!('state' in data) || (data.state is string && data.state.size() <= 2))
+        && (!('zipCode' in data) || (data.zipCode is string && data.zipCode.size() <= 12))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 400))
+        && (!('origin' in data) || (data.origin is string && data.origin.size() <= 60))
+        && (!('campaign' in data) || (data.campaign is string && data.campaign.size() <= 100))
+        && (!('reorderIntervalDays' in data) || (data.reorderIntervalDays is number && data.reorderIntervalDays >= 0))
+        && (!('lastPurchaseAt' in data) || (data.lastPurchaseAt is string && data.lastPurchaseAt.size() <= 40))
+        && data.totalSpent is number && data.totalSpent >= 0
+        && data.ordersCount is number && data.ordersCount >= 0
+        && data.active is bool
+        && data.isDemo is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSupplier(data) {
+      return data.keys().hasAll(['id', 'branchId', 'name', 'cnpj', 'phone', 'active', 'isDemo', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'branchId', 'name', 'cnpj', 'phone', 'email', 'address', 'contactName', 'active', 'isDemo', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id.size() <= 64
+        && data.branchId == 'vista-alegre-gas'
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 140
+        && data.cnpj is string && data.cnpj.size() >= 8 && data.cnpj.size() <= 20
+        && data.phone is string && data.phone.size() >= 6 && data.phone.size() <= 30
+        && (!('email' in data) || (data.email is string && data.email.size() <= 160))
+        && (!('address' in data) || (data.address is string && data.address.size() <= 200))
+        && (!('contactName' in data) || (data.contactName is string && data.contactName.size() <= 100))
+        && data.active is bool
+        && data.isDemo is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPurchase(data) {
+      return data.keys().hasAll(['id', 'branchId', 'supplierId', 'supplierName', 'status', 'items', 'totalAmount', 'createdBy', 'isDemo', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'branchId', 'supplierId', 'supplierName', 'invoiceNumber', 'status', 'items', 'totalAmount', 'notes', 'createdBy', 'receivedBy', 'receivedAt', 'isDemo', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id.size() <= 64
+        && data.branchId == 'vista-alegre-gas'
+        && data.supplierId is string && data.supplierId.size() <= 64
+        && data.supplierName is string && data.supplierName.size() >= 2 && data.supplierName.size() <= 140
+        && (!('invoiceNumber' in data) || (data.invoiceNumber is string && data.invoiceNumber.size() <= 60))
+        && data.status in ['PENDENTE', 'RECEBIDA', 'CANCELADA']
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 50 && data.items[0] is map
+        && data.totalAmount is number && data.totalAmount >= 0
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
+        && data.createdBy is string && data.createdBy.size() <= 128
+        && (!('receivedBy' in data) || (data.receivedBy is string && data.receivedBy.size() <= 128))
+        && (!('receivedAt' in data) || (data.receivedAt is string && data.receivedAt.size() <= 40))
+        && data.isDemo is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCashRegister(data) {
+      return data.keys().hasAll(['id', 'branchId', 'operatorId', 'operatorName', 'status', 'openingBalance', 'expectedBalance', 'totalIn', 'totalOut', 'openedAt', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'branchId', 'operatorId', 'operatorName', 'status', 'openingBalance', 'closingBalanceDeclared', 'expectedBalance', 'difference', 'totalIn', 'totalOut', 'notes', 'openedAt', 'closedAt', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id.size() <= 64
+        && data.branchId == 'vista-alegre-gas'
+        && data.operatorId is string && data.operatorId.size() <= 128
+        && data.operatorName is string && data.operatorName.size() <= 120
+        && data.status in ['ABERTO', 'FECHADO']
+        && data.openingBalance is number && data.openingBalance >= 0
+        && (!('closingBalanceDeclared' in data) || (data.closingBalanceDeclared is number && data.closingBalanceDeclared >= 0))
+        && data.expectedBalance is number
+        && (!('difference' in data) || data.difference is number)
+        && data.totalIn is number && data.totalIn >= 0
+        && data.totalOut is number && data.totalOut >= 0
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
+        && data.openedAt is timestamp
+        && (!('closedAt' in data) || (data.closedAt is string && data.closedAt.size() <= 40))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCashMovement(data) {
+      return data.keys().hasAll(['id', 'branchId', 'registerId', 'type', 'paymentMethod', 'amount', 'description', 'userId', 'userName', 'createdAt'])
+        && data.keys().hasOnly(['id', 'branchId', 'registerId', 'type', 'paymentMethod', 'amount', 'description', 'referenceId', 'userId', 'userName', 'createdAt'])
+        && data.id is string && data.id.size() <= 64
+        && data.branchId == 'vista-alegre-gas'
+        && data.registerId is string && data.registerId.size() <= 64
+        && data.type in ['ENTRADA', 'SAIDA', 'SANGRIA', 'REFORCO', 'ESTORNO']
+        && data.paymentMethod in ['DINHEIRO', 'PIX', 'DEBITO', 'CREDITO', 'TRANSFERENCIA']
+        && data.amount is number && data.amount > 0
+        && data.description is string && data.description.size() >= 3 && data.description.size() <= 240
+        && (!('referenceId' in data) || (data.referenceId is string && data.referenceId.size() <= 64))
+        && data.userId == request.auth.uid
+        && data.userName is string && data.userName.size() <= 120
+        && data.createdAt == request.time;
+    }
+
+    function isValidSale(data) {
+      return data.keys().hasAll([
+          'id', 'branchId', 'saleNumber', 'channel', 'customerName', 'customerSegment',
+          'sellerId', 'sellerName', 'items', 'subtotal', 'discount', 'deliveryFee',
+          'total', 'costTotal', 'payments', 'paymentStatus', 'status', 'isDemo',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'branchId', 'saleNumber', 'channel', 'customerId', 'customerName',
+          'customerSegment', 'sellerId', 'sellerName', 'registerId', 'items',
+          'subtotal', 'discount', 'deliveryFee', 'total', 'costTotal', 'payments',
+          'paymentStatus', 'status', 'cancelReason', 'cancelledBy', 'cancelledAt',
+          'notes', 'isDemo', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id.size() <= 64
+        && data.branchId == 'vista-alegre-gas'
+        && data.saleNumber is string && data.saleNumber.size() >= 2 && data.saleNumber.size() <= 32
+        && data.channel in ['PRESENCIAL', 'ENTREGA', 'WHATSAPP']
+        && (!('customerId' in data) || (data.customerId is string && data.customerId.size() <= 64))
+        && data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 140
+        && data.customerSegment in ['RESIDENCIAL', 'COMERCIAL']
+        && data.sellerId is string && data.sellerId.size() <= 128
+        && data.sellerName is string && data.sellerName.size() <= 120
+        && (!('registerId' in data) || (data.registerId is string && data.registerId.size() <= 64))
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 30 && data.items[0] is map
+        && data.subtotal is number && data.subtotal >= 0
+        && data.discount is number && data.discount >= 0
+        && data.deliveryFee is number && data.deliveryFee >= 0
+        && data.total is number && data.total >= 0
+        && data.costTotal is number && data.costTotal >= 0
+        && data.payments is list && data.payments.size() <= 10
+        && (data.payments.size() == 0 || data.payments[0] is map)
+        && data.paymentStatus in ['PAGO', 'PENDENTE', 'PARCIAL', 'ESTORNADO']
+        && data.status in ['CONFIRMADA', 'CANCELADA']
+        && (!('cancelReason' in data) || (data.cancelReason is string && data.cancelReason.size() <= 240))
+        && (!('cancelledBy' in data) || (data.cancelledBy is string && data.cancelledBy.size() <= 128))
+        && (!('cancelledAt' in data) || (data.cancelledAt is string && data.cancelledAt.size() <= 40))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
+        && data.isDemo is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDeliveryOrder(data) {
+      return data.keys().hasAll([
+          'id', 'branchId', 'saleId', 'saleNumber', 'customerName', 'customerPhone',
+          'address', 'neighborhood', 'city', 'status', 'itemsSummary', 'totalAmount',
+          'locationConsent', 'isDemo', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'branchId', 'saleId', 'saleNumber', 'customerId', 'customerName',
+          'customerPhone', 'address', 'neighborhood', 'city', 'driverId', 'driverName',
+          'status', 'itemsSummary', 'totalAmount', 'locationConsent', 'lat', 'lng',
+          'proofNote', 'receiverName', 'isDemo', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id.size() <= 64
+        && data.branchId == 'vista-alegre-gas'
+        && data.saleId is string && data.saleId.size() >= 1 && data.saleId.size() <= 64
+        && data.saleNumber is string && data.saleNumber.size() <= 32
+        && (!('customerId' in data) || (data.customerId is string && data.customerId.size() <= 64))
+        && data.customerName is string && data.customerName.size() <= 140
+        && data.customerPhone is string && data.customerPhone.size() <= 30
+        && data.address is string && data.address.size() <= 220
+        && data.neighborhood is string && data.neighborhood.size() <= 100
+        && data.city is string && data.city.size() <= 80
+        && (!('driverId' in data) || (data.driverId is string && data.driverId.size() <= 128))
+        && (!('driverName' in data) || (data.driverName is string && data.driverName.size() <= 120))
+        && data.status in ['AGUARDANDO', 'EM_SEPARACAO', 'PRONTO_DESPACHO', 'SAIU_ENTREGA', 'EM_ROTA', 'ENTREGUE', 'TENTATIVA_SEM_SUCESSO', 'CANCELADO']
+        && data.itemsSummary is string && data.itemsSummary.size() <= 240
+        && data.totalAmount is number && data.totalAmount >= 0
+        && data.locationConsent is bool
+        && (!('lat' in data) || data.lat is number)
+        && (!('lng' in data) || data.lng is number)
+        && (!('proofNote' in data) || (data.proofNote is string && data.proofNote.size() <= 300))
+        && (!('receiverName' in data) || (data.receiverName is string && data.receiverName.size() <= 120))
+        && data.isDemo is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDeliveryEvent(data) {
+      return data.keys().hasAll(['id', 'branchId', 'deliveryId', 'status', 'note', 'userId', 'userName', 'createdAt'])
+        && data.keys().hasOnly(['id', 'branchId', 'deliveryId', 'status', 'note', 'lat', 'lng', 'userId', 'userName', 'createdAt'])
+        && data.id is string && data.id.size() <= 64
+        && data.branchId == 'vista-alegre-gas'
+        && data.deliveryId is string && data.deliveryId.size() <= 64
+        && data.status is string && data.status.size() <= 40
+        && data.note is string && data.note.size() <= 240
+        && (!('lat' in data) || data.lat is number)
+        && (!('lng' in data) || data.lng is number)
+        && data.userId == request.auth.uid
+        && data.userName is string && data.userName.size() <= 120
+        && data.createdAt == request.time;
+    }
+
+    function isValidFinancialEntry(data) {
+      return data.keys().hasAll(['id', 'branchId', 'kind', 'category', 'description', 'counterpartyName', 'amount', 'dueDate', 'status', 'createdBy', 'isDemo', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'branchId', 'kind', 'category', 'description', 'counterpartyName', 'referenceId', 'amount', 'dueDate', 'paidAt', 'status', 'paymentMethod', 'cardFeeAmount', 'createdBy', 'isDemo', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id.size() <= 64
+        && data.branchId == 'vista-alegre-gas'
+        && data.kind in ['PAGAR', 'RECEBER']
+        && data.category in ['FORNECEDOR', 'ALUGUEL', 'ENERGIA', 'AGUA', 'COMBUSTIVEL', 'MANUTENCAO', 'VENDA_PRAZO', 'OUTRAS_DESPESAS', 'OUTRAS_RECEITAS']
+        && data.description is string && data.description.size() >= 3 && data.description.size() <= 220
+        && data.counterpartyName is string && data.counterpartyName.size() >= 2 && data.counterpartyName.size() <= 140
+        && (!('referenceId' in data) || (data.referenceId is string && data.referenceId.size() <= 64))
+        && data.amount is number && data.amount > 0
+        && data.dueDate is string && data.dueDate.size() >= 8 && data.dueDate.size() <= 20
+        && (!('paidAt' in data) || (data.paidAt is string && data.paidAt.size() <= 40))
+        && data.status in ['PENDENTE', 'PAGO', 'ATRASADO', 'CANCELADO']
+        && (!('paymentMethod' in data) || (data.paymentMethod is string && data.paymentMethod.size() <= 30))
+        && (!('cardFeeAmount' in data) || (data.cardFeeAmount is number && data.cardFeeAmount >= 0))
+        && data.createdBy is string && data.createdBy.size() <= 128
+        && data.isDemo is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFiscalDocument(data) {
+      return data.keys().hasAll(['id', 'branchId', 'saleId', 'saleNumber', 'model', 'environment', 'status', 'totalAmount', 'createdBy', 'isDemo', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'branchId', 'saleId', 'saleNumber', 'model', 'environment', 'status', 'series', 'number', 'accessKey', 'protocol', 'totalAmount', 'rejectionReason', 'providerName', 'createdBy', 'isDemo', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id.size() <= 64
+        && data.branchId == 'vista-alegre-gas'
+        && data.saleId is string && data.saleId.size() <= 64
+        && data.saleNumber is string && data.saleNumber.size() <= 32
+        && data.model in ['55', '65', 'ENTRADA']
+        && data.environment in ['HOMOLOGACAO', 'PRODUCAO']
+        && data.status in ['PENDENTE', 'PROCESSANDO', 'AUTORIZADO', 'REJEITADO', 'CANCELADO', 'CONTINGENCIA']
+        && (!('series' in data) || (data.series is string && data.series.size() <= 10))
+        && (!('number' in data) || (data.number is string && data.number.size() <= 20))
+        && (!('accessKey' in data) || (data.accessKey is string && data.accessKey.size() <= 60))
+        && (!('protocol' in data) || (data.protocol is string && data.protocol.size() <= 60))
+        && data.totalAmount is number && data.totalAmount >= 0
+        && (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 240))
+        && (!('providerName' in data) || (data.providerName is string && data.providerName.size() <= 80))
+        && data.createdBy is string && data.createdBy.size() <= 128
+        && data.isDemo is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMarketingCampaign(data) {
+      return data.keys().hasAll(['id', 'branchId', 'name', 'channel', 'budget', 'leadsCount', 'convertedOrders', 'revenueGenerated', 'active', 'isDemo', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'branchId', 'name', 'channel', 'utmSource', 'utmCampaign', 'budget', 'leadsCount', 'convertedOrders', 'revenueGenerated', 'active', 'isDemo', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id.size() <= 64
+        && data.branchId == 'vista-alegre-gas'
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.channel in ['GOOGLE_ADS', 'META_ADS', 'WHATSAPP', 'QR_CODE', 'LOCAL']
+        && (!('utmSource' in data) || (data.utmSource is string && data.utmSource.size() <= 80))
+        && (!('utmCampaign' in data) || (data.utmCampaign is string && data.utmCampaign.size() <= 80))
+        && data.budget is number && data.budget >= 0
+        && data.leadsCount is number && data.leadsCount >= 0
+        && data.convertedOrders is number && data.convertedOrders >= 0
+        && data.revenueGenerated is number && data.revenueGenerated >= 0
+        && data.active is bool
+        && data.isDemo is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFleetVehicle(data) {
+      return data.keys().hasAll([
+          'id', 'branchId', 'plate', 'model', 'vehicleType', 'year',
+          'currentKm', 'capacityCylinders', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'branchId', 'plate', 'model', 'vehicleType', 'year',
+          'currentKm', 'capacityCylinders', 'driverId', 'driverName',
+          'status', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id.size() <= 64
+        && data.branchId == 'vista-alegre-gas'
+        && data.plate is string && data.plate.size() >= 5 && data.plate.size() <= 16
+        && data.model is string && data.model.size() >= 2 && data.model.size() <= 100
+        && data.vehicleType in ['MOTO', 'UTILITARIO', 'CAMINHAO_LEVE', 'CAMINHAO', 'CARRO']
+        && data.year is number && data.year >= 1980 && data.year <= 2100
+        && data.currentKm is number && data.currentKm >= 0
+        && data.capacityCylinders is number && data.capacityCylinders >= 0
+        && (!('driverId' in data) || (data.driverId is string && data.driverId.size() <= 128))
+        && (!('driverName' in data) || (data.driverName is string && data.driverName.size() <= 120))
+        && data.status in ['ATIVO', 'EM_MANUTENCAO', 'INATIVO']
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 400))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFleetLog(data) {
+      return data.keys().hasAll([
+          'id', 'branchId', 'vehicleId', 'vehiclePlate', 'logType',
+          'odometerKm', 'costAmount', 'description', 'supplierOrStation',
+          'date', 'userId', 'userName', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'branchId', 'vehicleId', 'vehiclePlate', 'logType',
+          'odometerKm', 'liters', 'costAmount', 'description', 'supplierOrStation',
+          'date', 'financialEntryId', 'userId', 'userName', 'createdAt'
+        ])
+        && data.id is string && data.id.size() <= 64
+        && data.branchId == 'vista-alegre-gas'
+        && data.vehicleId is string && data.vehicleId.size() >= 1 && data.vehicleId.size() <= 64
+        && data.vehiclePlate is string && data.vehiclePlate.size() >= 5 && data.vehiclePlate.size() <= 16
+        && data.logType in ['ABASTECIMENTO', 'MANUTENCAO', 'TROCA_OLEO', 'PNEUS', 'DOCUMENTACAO']
+        && data.odometerKm is number && data.odometerKm >= 0
+        && (!('liters' in data) || (data.liters is number && data.liters >= 0))
+        && data.costAmount is number && data.costAmount >= 0
+        && data.description is string && data.description.size() >= 3 && data.description.size() <= 240
+        && data.supplierOrStation is string && data.supplierOrStation.size() >= 2 && data.supplierOrStation.size() <= 120
+        && data.date is string && data.date.size() == 10
+        && (!('financialEntryId' in data) || (data.financialEntryId is string && data.financialEntryId.size() <= 64))
+        && data.userId == request.auth.uid
+        && data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 120
+        && data.createdAt == request.time;
+    }
+
+    function isValidDailySheet(data) {
+      return data.keys().hasAll([
+          'id', 'branchId', 'date', 'unitName', 'status',
+          'portariaPrice', 'portariaP13Qty', 'portariaProfit',
+          'stockLines', 'drivers', 'totalSalesAmount', 'totalGrossProfit',
+          'totalExpensesAmount', 'netDayProfit', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'branchId', 'date', 'unitName', 'status',
+          'portariaPrice', 'portariaP13Qty', 'portariaProfit',
+          'comodatoNotes', 'notes', 'stockLines', 'drivers',
+          'totalSalesAmount', 'totalGrossProfit', 'totalExpensesAmount',
+          'netDayProfit', 'closedById', 'closedByName', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id.size() <= 64
+        && data.branchId == 'vista-alegre-gas'
+        && data.date is string && data.date.size() == 10
+        && data.unitName is string && data.unitName.size() >= 2 && data.unitName.size() <= 120
+        && data.status in ['ABERTA', 'FECHADA']
+        && data.portariaPrice is number && data.portariaPrice >= 0
+        && data.portariaP13Qty is number && data.portariaP13Qty >= 0
+        && data.portariaProfit is number
+        && (!('comodatoNotes' in data) || (data.comodatoNotes is string && data.comodatoNotes.size() <= 1000))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 1000))
+        && data.stockLines is list && data.stockLines.size() <= 10
+        && (data.stockLines.size() == 0 || data.stockLines[0] is map)
+        && data.drivers is list && data.drivers.size() <= 8
+        && (data.drivers.size() == 0 || data.drivers[0] is map)
+        && data.totalSalesAmount is number && data.totalSalesAmount >= 0
+        && data.totalGrossProfit is number
+        && data.totalExpensesAmount is number && data.totalExpensesAmount >= 0
+        && data.netDayProfit is number
+        && (!('closedById' in data) || (data.closedById is string && data.closedById.size() <= 128))
+        && (!('closedByName' in data) || (data.closedByName is string && data.closedByName.size() <= 120))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['id', 'branchId', 'userId', 'userName', 'userRole', 'operation', 'tableName', 'recordId', 'reason', 'createdAt'])
+        && data.keys().hasOnly(['id', 'branchId', 'userId', 'userName', 'userRole', 'operation', 'tableName', 'recordId', 'beforeSummary', 'afterSummary', 'reason', 'createdAt'])
+        && data.id is string && data.id.size() <= 64
+        && data.branchId == 'vista-alegre-gas'
+        && data.userId == request.auth.uid
+        && data.userName is string && data.userName.size() <= 120
+        && data.userRole is string && data.userRole.size() <= 30
+        && data.operation is string && data.operation.size() <= 40
+        && data.tableName is string && data.tableName.size() <= 60
+        && data.recordId is string && data.recordId.size() <= 128
+        && (!('beforeSummary' in data) || (data.beforeSummary is string && data.beforeSummary.size() <= 400))
+        && (!('afterSummary' in data) || (data.afterSummary is string && data.afterSummary.size() <= 400))
+        && data.reason is string && data.reason.size() >= 2 && data.reason.size() <= 240
+        && data.createdAt == request.time;
+    }
+
+    // =========================================================================
+    // REGRAS POR COLEÇÃO
+    // =========================================================================
+
+    match /users/{userId} {
+      allow get: if isVerified() && isValidId(userId) && (request.auth.uid == userId || isManagerOrOwner());
+      allow list: if isVerified() && (isManagerOrOwner() || resource.data.uid == request.auth.uid);
+
+      allow create: if isVerified()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUser(incoming())
+        && isValidTimestampOnCreate(incoming())
+        && incoming().uid == request.auth.uid
+        && (
+          (isBootstrappedOwner() && incoming().role == 'OWNER' && incoming().active == true)
+          || (!isBootstrappedOwner() && incoming().role == 'PENDING' && incoming().active == false)
+        );
+
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isValidUser(incoming())
+        && isValidTimestampOnUpdate(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().branchId == existing().branchId
+        && (
+          (isOwner() && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'active', 'name', 'phone', 'lastActivityAt', 'updatedAt']))
+          || (request.auth.uid == userId && incoming().role == existing().role && incoming().active == existing().active && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'lastActivityAt', 'updatedAt']))
+        );
+
+      allow delete: if false;
+    }
+
+    match /branches/{branchId} {
+      allow get: if isValidId(branchId) && isActiveStaff();
+      allow list: if isActiveStaff() && resource.data.id == 'vista-alegre-gas';
+
+      allow create: if isOwner()
+        && isValidId(branchId)
+        && branchId == 'vista-alegre-gas'
+        && isValidBranch(incoming())
+        && isValidTimestampOnCreate(incoming());
+
+      allow update: if isOwner()
+        && isValidId(branchId)
+        && isValidBranch(incoming())
+        && isValidTimestampOnUpdate(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().id == existing().id
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'companyName', 'branchName', 'cnpj', 'stateRegistration', 'taxRegime',
+          'cnae', 'address', 'city', 'uf', 'phone', 'fiscalEnvironment',
+          'fiscalValidated', 'fiscalProvider', 'defaultNcm', 'defaultCfop',
+          'defaultCest', 'defaultCsosn', 'updatedAt'
+        ]);
+
+      allow delete: if false;
+    }
+
+    match /products/{productId} {
+      allow get: if isValidId(productId) && isActiveStaff();
+      allow list: if isActiveStaff() && resource.data.branchId == 'vista-alegre-gas';
+
+      allow create: if hasAnyRole(['OWNER', 'MANAGER', 'STOCK'])
+        && isValidId(productId)
+        && isValidProduct(incoming())
+        && isValidTimestampOnCreate(incoming());
+
+      allow update: if isValidId(productId)
+        && isValidProduct(incoming())
+        && isValidTimestampOnUpdate(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().id == existing().id
+        && incoming().branchId == existing().branchId
+        && (
+          (hasAnyRole(['OWNER', 'MANAGER', 'STOCK']) && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'sku', 'barcode', 'category', 'costPrice', 'salePrice', 'minStock',
+            'unit', 'status', 'isCylinderControlled', 'fullQty', 'emptyQty', 'damagedQty',
+            'maintenanceQty', 'withCustomersQty', 'withSuppliersQty', 'depotOwnedQty',
+            'thirdPartyQty', 'updatedAt'
+          ]))
+          || (hasAnyRole(['CASHIER', 'SALESPERSON']) && incoming().diff(existing()).affectedKeys().hasOnly([
+            'fullQty', 'emptyQty', 'withCustomersQty', 'updatedAt'
+          ]))
+        );
+
+      allow delete: if isOwner() && isValidId(productId) && existing().isDemo == true;
+    }
+
+    match /stock_movements/{movementId} {
+      allow get: if isValidId(movementId) && isActiveStaff();
+      allow list: if isActiveStaff() && resource.data.branchId == 'vista-alegre-gas';
+
+      allow create: if hasAnyRole(['OWNER', 'MANAGER', 'STOCK', 'CASHIER', 'SALESPERSON'])
+        && isValidId(movementId)
+        && isValidStockMovement(incoming())
+        && existsAfter(/databases/$(database)/documents/products/$(incoming().productId));
+
+      allow update: if false;
+      allow delete: if isOwner() && isValidId(movementId) && existing().isDemo == true;
+    }
+
+    match /customers/{customerId} {
+      allow get: if isValidId(customerId) && hasAnyRole(['OWNER', 'MANAGER', 'CASHIER', 'SALESPERSON', 'DRIVER']);
+      allow list: if hasAnyRole(['OWNER', 'MANAGER', 'CASHIER', 'SALESPERSON', 'DRIVER']) && resource.data.branchId == 'vista-alegre-gas';
+
+      allow create: if hasAnyRole(['OWNER', 'MANAGER', 'CASHIER', 'SALESPERSON'])
+        && isValidId(customerId)
+        && isValidCustomer(incoming())
+        && isValidTimestampOnCreate(incoming());
+
+      allow update: if hasAnyRole(['OWNER', 'MANAGER', 'CASHIER', 'SALESPERSON'])
+        && isValidId(customerId)
+        && isValidCustomer(incoming())
+        && isValidTimestampOnUpdate(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().id == existing().id
+        && incoming().branchId == existing().branchId
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'personType', 'customerSegment', 'name', 'tradeName', 'document',
+          'stateRegistration', 'phone', 'email', 'street', 'neighborhood', 'city',
+          'state', 'zipCode', 'notes', 'origin', 'campaign', 'reorderIntervalDays',
+          'lastPurchaseAt', 'totalSpent', 'ordersCount', 'active', 'updatedAt'
+        ]);
+
+      allow delete: if isOwner() && isValidId(customerId) && existing().isDemo == true;
+    }
+
+    match /suppliers/{supplierId} {
+      allow get: if isValidId(supplierId) && hasAnyRole(['OWNER', 'MANAGER', 'STOCK', 'CASHIER']);
+      allow list: if hasAnyRole(['OWNER', 'MANAGER', 'STOCK', 'CASHIER']) && resource.data.branchId == 'vista-alegre-gas';
+
+      allow create: if hasAnyRole(['OWNER', 'MANAGER', 'STOCK'])
+        && isValidId(supplierId)
+        && isValidSupplier(incoming())
+        && isValidTimestampOnCreate(incoming());
+
+      allow update: if hasAnyRole(['OWNER', 'MANAGER', 'STOCK'])
+        && isValidId(supplierId)
+        && isValidSupplier(incoming())
+        && isValidTimestampOnUpdate(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().id == existing().id
+        && incoming().branchId == existing().branchId
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'cnpj', 'phone', 'email', 'address', 'contactName', 'active', 'updatedAt'
+        ]);
+
+      allow delete: if isOwner() && isValidId(supplierId) && existing().isDemo == true;
+    }
+
+    match /purchases/{purchaseId} {
+      allow get: if isValidId(purchaseId) && hasAnyRole(['OWNER', 'MANAGER', 'STOCK', 'CASHIER']);
+      allow list: if hasAnyRole(['OWNER', 'MANAGER', 'STOCK', 'CASHIER']) && resource.data.branchId == 'vista-alegre-gas';
+
+      allow create: if hasAnyRole(['OWNER', 'MANAGER', 'STOCK'])
+        && isValidId(purchaseId)
+        && isValidPurchase(incoming())
+        && isValidTimestampOnCreate(incoming())
+        && existsAfter(/databases/$(database)/documents/suppliers/$(incoming().supplierId));
+
+      allow update: if hasAnyRole(['OWNER', 'MANAGER', 'STOCK'])
+        && isValidId(purchaseId)
+        && isValidPurchase(incoming())
+        && isValidTimestampOnUpdate(incoming())
+        && existing().status == 'PENDENTE'
+        && incoming().createdAt == existing().createdAt
+        && incoming().id == existing().id
+        && incoming().branchId == existing().branchId
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'invoiceNumber', 'receivedBy', 'receivedAt', 'notes', 'updatedAt'
+        ]);
+
+      allow delete: if isOwner() && isValidId(purchaseId) && existing().isDemo == true;
+    }
+
+    match /cash_registers/{registerId} {
+      allow get: if isValidId(registerId) && hasAnyRole(['OWNER', 'MANAGER', 'CASHIER', 'SALESPERSON']);
+      allow list: if hasAnyRole(['OWNER', 'MANAGER', 'CASHIER', 'SALESPERSON']) && resource.data.branchId == 'vista-alegre-gas';
+
+      allow create: if hasAnyRole(['OWNER', 'MANAGER', 'CASHIER'])
+        && isValidId(registerId)
+        && isValidCashRegister(incoming())
+        && isValidTimestampOnCreate(incoming())
+        && incoming().status == 'ABERTO'
+        && incoming().openedAt == request.time;
+
+      allow update: if isValidId(registerId)
+        && isValidCashRegister(incoming())
+        && isValidTimestampOnUpdate(incoming())
+        && existing().status == 'ABERTO'
+        && incoming().createdAt == existing().createdAt
+        && incoming().openedAt == existing().openedAt
+        && incoming().id == existing().id
+        && incoming().branchId == existing().branchId
+        && (
+          (hasAnyRole(['OWNER', 'MANAGER', 'CASHIER']) && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'closingBalanceDeclared', 'expectedBalance', 'difference',
+            'totalIn', 'totalOut', 'notes', 'closedAt', 'updatedAt'
+          ]))
+          || (hasAnyRole(['SALESPERSON']) && incoming().status == 'ABERTO' && incoming().diff(existing()).affectedKeys().hasOnly([
+            'expectedBalance', 'totalIn', 'updatedAt'
+          ]))
+        );
+
+      allow delete: if isOwner() && isValidId(registerId) && existing().isDemo == true;
+    }
+
+    match /cash_movements/{movementId} {
+      allow get: if isValidId(movementId) && hasAnyRole(['OWNER', 'MANAGER', 'CASHIER']);
+      allow list: if hasAnyRole(['OWNER', 'MANAGER', 'CASHIER']) && resource.data.branchId == 'vista-alegre-gas';
+
+      allow create: if hasAnyRole(['OWNER', 'MANAGER', 'CASHIER', 'SALESPERSON'])
+        && isValidId(movementId)
+        && isValidCashMovement(incoming())
+        && existsAfter(/databases/$(database)/documents/cash_registers/$(incoming().registerId));
+
+      allow update: if false;
+      allow delete: if isOwner() && isValidId(movementId) && existing().isDemo == true;
+    }
+
+    match /sales/{saleId} {
+      allow get: if isValidId(saleId) && hasAnyRole(['OWNER', 'MANAGER', 'CASHIER', 'SALESPERSON', 'DRIVER']);
+      allow list: if hasAnyRole(['OWNER', 'MANAGER', 'CASHIER', 'SALESPERSON']) && resource.data.branchId == 'vista-alegre-gas';
+
+      allow create: if hasAnyRole(['OWNER', 'MANAGER', 'CASHIER', 'SALESPERSON'])
+        && isValidId(saleId)
+        && isValidSale(incoming())
+        && isValidTimestampOnCreate(incoming())
+        && incoming().status == 'CONFIRMADA';
+
+      allow update: if hasAnyRole(['OWNER', 'MANAGER', 'CASHIER'])
+        && isValidId(saleId)
+        && isValidSale(incoming())
+        && isValidTimestampOnUpdate(incoming())
+        && existing().status != 'CANCELADA'
+        && incoming().createdAt == existing().createdAt
+        && incoming().id == existing().id
+        && incoming().branchId == existing().branchId
+        && (
+          incoming().status != 'CANCELADA'
+          || (incoming().cancelReason is string && incoming().cancelReason.size() >= 5)
+        )
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'paymentStatus', 'payments', 'cancelReason', 'cancelledBy', 'cancelledAt', 'updatedAt'
+        ]);
+
+      allow delete: if isOwner() && isValidId(saleId) && existing().isDemo == true;
+    }
+
+    match /delivery_orders/{deliveryId} {
+      allow get: if isValidId(deliveryId) && (
+        hasAnyRole(['OWNER', 'MANAGER', 'CASHIER', 'SALESPERSON'])
+        || (currentRole() == 'DRIVER' && resource.data.driverId == request.auth.uid)
+      );
+
+      allow list: if (
+        hasAnyRole(['OWNER', 'MANAGER', 'CASHIER', 'SALESPERSON'])
+        && resource.data.branchId == 'vista-alegre-gas'
+      ) || (
+        isVerified()
+        && currentRole() == 'DRIVER'
+        && resource.data.driverId == request.auth.uid
+      );
+
+      allow create: if hasAnyRole(['OWNER', 'MANAGER', 'CASHIER', 'SALESPERSON'])
+        && isValidId(deliveryId)
+        && isValidDeliveryOrder(incoming())
+        && isValidTimestampOnCreate(incoming())
+        && existsAfter(/databases/$(database)/documents/sales/$(incoming().saleId));
+
+      allow update: if isValidId(deliveryId)
+        && isValidDeliveryOrder(incoming())
+        && isValidTimestampOnUpdate(incoming())
+        && existing().status != 'CANCELADO'
+        && incoming().createdAt == existing().createdAt
+        && incoming().id == existing().id
+        && incoming().branchId == existing().branchId
+        && incoming().saleId == existing().saleId
+        && (
+          (hasAnyRole(['OWNER', 'MANAGER', 'CASHIER', 'SALESPERSON']) && incoming().diff(existing()).affectedKeys().hasOnly([
+            'driverId', 'driverName', 'status', 'locationConsent', 'lat', 'lng',
+            'proofNote', 'receiverName', 'updatedAt'
+          ]))
+          || (currentRole() == 'DRIVER' && existing().driverId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'locationConsent', 'lat', 'lng', 'proofNote', 'receiverName', 'updatedAt'
+          ]))
+        );
+
+      allow delete: if isOwner() && isValidId(deliveryId) && existing().isDemo == true;
+    }
+
+    match /delivery_events/{eventId} {
+      allow get: if isValidId(eventId) && (
+        hasAnyRole(['OWNER', 'MANAGER', 'CASHIER', 'SALESPERSON'])
+        || (currentRole() == 'DRIVER' && resource.data.userId == request.auth.uid)
+      );
+      allow list: if (
+        hasAnyRole(['OWNER', 'MANAGER', 'CASHIER', 'SALESPERSON'])
+        && resource.data.branchId == 'vista-alegre-gas'
+      ) || (
+        isVerified()
+        && currentRole() == 'DRIVER'
+        && resource.data.userId == request.auth.uid
+      );
+
+      allow create: if hasAnyRole(['OWNER', 'MANAGER', 'CASHIER', 'SALESPERSON', 'DRIVER'])
+        && isValidId(eventId)
+        && isValidDeliveryEvent(incoming())
+        && existsAfter(/databases/$(database)/documents/delivery_orders/$(incoming().deliveryId));
+
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /financial_entries/{entryId} {
+      allow get: if isValidId(entryId) && hasAnyRole(['OWNER', 'MANAGER', 'CASHIER']);
+      allow list: if hasAnyRole(['OWNER', 'MANAGER', 'CASHIER']) && resource.data.branchId == 'vista-alegre-gas';
+
+      allow create: if hasAnyRole(['OWNER', 'MANAGER', 'CASHIER', 'STOCK', 'SALESPERSON'])
+        && isValidId(entryId)
+        && isValidFinancialEntry(incoming())
+        && isValidTimestampOnCreate(incoming());
+
+      allow update: if hasAnyRole(['OWNER', 'MANAGER', 'CASHIER'])
+        && isValidId(entryId)
+        && isValidFinancialEntry(incoming())
+        && isValidTimestampOnUpdate(incoming())
+        && existing().status != 'CANCELADO'
+        && incoming().createdAt == existing().createdAt
+        && incoming().id == existing().id
+        && incoming().branchId == existing().branchId
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'paidAt', 'paymentMethod', 'cardFeeAmount', 'description', 'dueDate', 'updatedAt'
+        ]);
+
+      allow delete: if isOwner() && isValidId(entryId) && existing().isDemo == true;
+    }
+
+    match /fiscal_documents/{docId} {
+      allow get: if isValidId(docId) && hasAnyRole(['OWNER', 'MANAGER', 'CASHIER']);
+      allow list: if hasAnyRole(['OWNER', 'MANAGER', 'CASHIER']) && resource.data.branchId == 'vista-alegre-gas';
+
+      allow create: if hasAnyRole(['OWNER', 'MANAGER', 'CASHIER'])
+        && isValidId(docId)
+        && isValidFiscalDocument(incoming())
+        && isValidTimestampOnCreate(incoming())
+        && existsAfter(/databases/$(database)/documents/sales/$(incoming().saleId))
+        && (
+          incoming().environment == 'HOMOLOGACAO'
+          || (
+            exists(/databases/$(database)/documents/branches/vista-alegre-gas)
+            && get(/databases/$(database)/documents/branches/vista-alegre-gas).data.fiscalValidated == true
+          )
+        );
+
+      allow update: if hasAnyRole(['OWNER', 'MANAGER'])
+        && isValidId(docId)
+        && isValidFiscalDocument(incoming())
+        && isValidTimestampOnUpdate(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().id == existing().id
+        && incoming().branchId == existing().branchId
+        && incoming().saleId == existing().saleId
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'series', 'number', 'accessKey', 'protocol', 'rejectionReason', 'providerName', 'updatedAt'
+        ]);
+
+      allow delete: if isOwner() && isValidId(docId) && existing().isDemo == true;
+    }
+
+    match /marketing_campaigns/{campaignId} {
+      allow get: if isValidId(campaignId) && hasAnyRole(['OWNER', 'MANAGER', 'SALESPERSON']);
+      allow list: if hasAnyRole(['OWNER', 'MANAGER', 'SALESPERSON']) && resource.data.branchId == 'vista-alegre-gas';
+
+      allow create: if hasAnyRole(['OWNER', 'MANAGER'])
+        && isValidId(campaignId)
+        && isValidMarketingCampaign(incoming())
+        && isValidTimestampOnCreate(incoming());
+
+      allow update: if hasAnyRole(['OWNER', 'MANAGER'])
+        && isValidId(campaignId)
+        && isValidMarketingCampaign(incoming())
+        && isValidTimestampOnUpdate(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().id == existing().id
+        && incoming().branchId == existing().branchId
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'channel', 'utmSource', 'utmCampaign', 'budget',
+          'leadsCount', 'convertedOrders', 'revenueGenerated', 'active', 'updatedAt'
+        ]);
+
+      allow delete: if isOwner() && isValidId(campaignId) && existing().isDemo == true;
+    }
+
+    match /audit_logs/{logId} {
+      allow get: if isValidId(logId) && hasAnyRole(['OWNER', 'MANAGER']);
+      allow list: if hasAnyRole(['OWNER', 'MANAGER']) && resource.data.branchId == 'vista-alegre-gas';
+
+      allow create: if isActiveStaff()
+        && isValidId(logId)
+        && isValidAuditLog(incoming());
+
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /fleet_vehicles/{vehicleId} {
+      allow get: if isValidId(vehicleId) && hasAnyRole(['OWNER', 'MANAGER', 'CASHIER', 'SALESPERSON', 'DRIVER']);
+      allow list: if hasAnyRole(['OWNER', 'MANAGER', 'CASHIER', 'SALESPERSON', 'DRIVER']) && resource.data.branchId == 'vista-alegre-gas';
+
+      allow create: if hasAnyRole(['OWNER', 'MANAGER'])
+        && isValidId(vehicleId)
+        && isValidFleetVehicle(incoming())
+        && isValidTimestampOnCreate(incoming());
+
+      allow update: if isValidId(vehicleId)
+        && isValidFleetVehicle(incoming())
+        && isValidTimestampOnUpdate(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().id == existing().id
+        && incoming().branchId == existing().branchId
+        && (
+          (hasAnyRole(['OWNER', 'MANAGER']) && incoming().diff(existing()).affectedKeys().hasOnly([
+            'plate', 'model', 'vehicleType', 'year', 'currentKm', 'capacityCylinders',
+            'driverId', 'driverName', 'status', 'notes', 'updatedAt'
+          ]))
+          || (hasAnyRole(['CASHIER', 'DRIVER']) && incoming().diff(existing()).affectedKeys().hasOnly([
+            'currentKm', 'updatedAt'
+          ]))
+        );
+
+      allow delete: if false;
+    }
+
+    match /fleet_logs/{logId} {
+      allow get: if isValidId(logId) && hasAnyRole(['OWNER', 'MANAGER', 'CASHIER', 'DRIVER']);
+      allow list: if hasAnyRole(['OWNER', 'MANAGER', 'CASHIER', 'DRIVER']) && resource.data.branchId == 'vista-alegre-gas';
+
+      allow create: if hasAnyRole(['OWNER', 'MANAGER', 'CASHIER', 'DRIVER'])
+        && isValidId(logId)
+        && isValidFleetLog(incoming())
+        && existsAfter(/databases/$(database)/documents/fleet_vehicles/$(incoming().vehicleId));
+
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /daily_sheets/{sheetId} {
+      allow get: if isValidId(sheetId) && hasAnyRole(['OWNER', 'MANAGER', 'CASHIER']);
+      allow list: if hasAnyRole(['OWNER', 'MANAGER', 'CASHIER']) && resource.data.branchId == 'vista-alegre-gas';
+
+      allow create: if hasAnyRole(['OWNER', 'MANAGER', 'CASHIER'])
+        && isValidId(sheetId)
+        && isValidDailySheet(incoming())
+        && isValidTimestampOnCreate(incoming());
+
+      allow update: if hasAnyRole(['OWNER', 'MANAGER', 'CASHIER'])
+        && isValidId(sheetId)
+        && isValidDailySheet(incoming())
+        && isValidTimestampOnUpdate(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().id == existing().id
+        && incoming().branchId == existing().branchId
+        && incoming().date == existing().date
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'unitName', 'status', 'portariaPrice', 'portariaP13Qty', 'portariaProfit',
+          'comodatoNotes', 'notes', 'stockLines', 'drivers', 'totalSalesAmount',
+          'totalGrossProfit', 'totalExpensesAmount', 'netDayProfit',
+          'closedById', 'closedByName', 'updatedAt'
+        ]);
+
+      allow delete: if false;
+    }
+  }
+}

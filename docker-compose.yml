@@ -1,0 +1,9 @@
+services:
+  reis-gas-pro:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: reis-gas-pro
+    restart: unless-stopped
+    ports:
+      - "3000:80"

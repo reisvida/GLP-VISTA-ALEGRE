@@ -1,0 +1,554 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Perfil de usuário e permissões RBAC na unidade.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "role": {
+          "type": "string",
+          "enum": ["OWNER", "MANAGER", "CASHIER", "STOCK", "SALESPERSON", "DRIVER", "PENDING"]
+        },
+        "branchId": { "type": "string", "maxLength": 64 },
+        "active": { "type": "boolean" },
+        "lastActivityAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "name", "email", "role", "branchId", "active", "createdAt", "updatedAt"]
+    },
+    "BranchConfig": {
+      "title": "BranchConfig",
+      "description": "Dados cadastrais e configuração fiscal da unidade do depósito.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "companyName": { "type": "string", "maxLength": 160 },
+        "branchName": { "type": "string", "maxLength": 120 },
+        "cnpj": { "type": "string", "maxLength": 20 },
+        "stateRegistration": { "type": "string", "maxLength": 30 },
+        "taxRegime": { "type": "string", "enum": ["SIMPLES_NACIONAL", "LUCRO_PRESUMIDO", "LUCRO_REAL", "NAO_DEFINIDO"] },
+        "cnae": { "type": "string", "maxLength": 20 },
+        "address": { "type": "string", "maxLength": 240 },
+        "city": { "type": "string", "maxLength": 80 },
+        "uf": { "type": "string", "maxLength": 2 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "fiscalEnvironment": { "type": "string", "enum": ["HOMOLOGACAO", "PRODUCAO"] },
+        "fiscalValidated": { "type": "boolean" },
+        "fiscalProvider": { "type": "string", "maxLength": 80 },
+        "defaultNcm": { "type": "string", "maxLength": 20 },
+        "defaultCfop": { "type": "string", "maxLength": 20 },
+        "defaultCest": { "type": "string", "maxLength": 20 },
+        "defaultCsosn": { "type": "string", "maxLength": 20 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "companyName", "branchName", "taxRegime", "fiscalEnvironment", "fiscalValidated", "createdAt", "updatedAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Produtos de GLP, vasilhames e acessórios com saldos de estoque.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "branchId": { "type": "string", "maxLength": 64 },
+        "name": { "type": "string", "maxLength": 120 },
+        "sku": { "type": "string", "maxLength": 40 },
+        "barcode": { "type": "string", "maxLength": 40 },
+        "category": { "type": "string", "enum": ["GLP_P13", "GLP_P20", "GLP_P45", "AGUA", "GARRAFA", "REGULADOR", "MANGUEIRA", "KIT_INSTALACAO", "VASILHAME", "ACESSORIO", "OUTRO"] },
+        "costPrice": { "type": "number" },
+        "salePrice": { "type": "number" },
+        "minStock": { "type": "number" },
+        "unit": { "type": "string", "maxLength": 16 },
+        "status": { "type": "string", "enum": ["ATIVO", "INATIVO"] },
+        "isCylinderControlled": { "type": "boolean" },
+        "fullQty": { "type": "number" },
+        "emptyQty": { "type": "number" },
+        "damagedQty": { "type": "number" },
+        "maintenanceQty": { "type": "number" },
+        "withCustomersQty": { "type": "number" },
+        "withSuppliersQty": { "type": "number" },
+        "depotOwnedQty": { "type": "number" },
+        "thirdPartyQty": { "type": "number" },
+        "isDemo": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "branchId", "name", "sku", "category", "costPrice", "salePrice", "minStock", "unit", "status", "isCylinderControlled", "fullQty", "emptyQty", "damagedQty", "maintenanceQty", "withCustomersQty", "withSuppliersQty", "depotOwnedQty", "thirdPartyQty", "isDemo", "createdAt", "updatedAt"]
+    },
+    "StockMovement": {
+      "title": "StockMovement",
+      "description": "Registro auditável e imutável de movimentações de estoque e vasilhames.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "branchId": { "type": "string", "maxLength": 64 },
+        "productId": { "type": "string", "maxLength": 64 },
+        "productName": { "type": "string", "maxLength": 120 },
+        "movementType": { "type": "string", "enum": ["ENTRADA", "SAIDA", "DEVOLUCAO", "AJUSTE", "INVENTARIO", "ESTORNO", "TROCA_VASILHAME"] },
+        "containerState": { "type": "string", "enum": ["CHEIO", "VAZIO", "DANIFICADO", "MANUTENCAO", "COM_CLIENTE", "COM_FORNECEDOR", "UNITARIO"] },
+        "quantity": { "type": "number" },
+        "origin": { "type": "string", "maxLength": 120 },
+        "destination": { "type": "string", "maxLength": 120 },
+        "reason": { "type": "string", "maxLength": 240 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "userName": { "type": "string", "maxLength": 120 },
+        "referenceId": { "type": "string", "maxLength": 64 },
+        "isDemo": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "branchId", "productId", "productName", "movementType", "containerState", "quantity", "origin", "destination", "reason", "userId", "userName", "isDemo", "createdAt"]
+    },
+    "Customer": {
+      "title": "Customer",
+      "description": "Cadastro CRM de clientes residenciais (PF) e comerciais (PJ).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "branchId": { "type": "string", "maxLength": 64 },
+        "personType": { "type": "string", "enum": ["PF", "PJ"] },
+        "customerSegment": { "type": "string", "enum": ["RESIDENCIAL", "COMERCIAL"] },
+        "name": { "type": "string", "maxLength": 140 },
+        "tradeName": { "type": "string", "maxLength": 140 },
+        "document": { "type": "string", "maxLength": 24 },
+        "stateRegistration": { "type": "string", "maxLength": 30 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "email": { "type": "string", "maxLength": 160 },
+        "street": { "type": "string", "maxLength": 200 },
+        "neighborhood": { "type": "string", "maxLength": 100 },
+        "city": { "type": "string", "maxLength": 80 },
+        "state": { "type": "string", "maxLength": 2 },
+        "zipCode": { "type": "string", "maxLength": 12 },
+        "notes": { "type": "string", "maxLength": 400 },
+        "origin": { "type": "string", "maxLength": 60 },
+        "campaign": { "type": "string", "maxLength": 100 },
+        "reorderIntervalDays": { "type": "number" },
+        "lastPurchaseAt": { "type": "string" },
+        "totalSpent": { "type": "number" },
+        "ordersCount": { "type": "number" },
+        "active": { "type": "boolean" },
+        "isDemo": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "branchId", "personType", "customerSegment", "name", "phone", "street", "neighborhood", "city", "totalSpent", "ordersCount", "active", "isDemo", "createdAt", "updatedAt"]
+    },
+    "Supplier": {
+      "title": "Supplier",
+      "description": "Cadastro de distribuidoras e fornecedores.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "branchId": { "type": "string", "maxLength": 64 },
+        "name": { "type": "string", "maxLength": 140 },
+        "cnpj": { "type": "string", "maxLength": 20 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "email": { "type": "string", "maxLength": 160 },
+        "address": { "type": "string", "maxLength": 200 },
+        "contactName": { "type": "string", "maxLength": 100 },
+        "active": { "type": "boolean" },
+        "isDemo": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "branchId", "name", "cnpj", "phone", "active", "isDemo", "createdAt", "updatedAt"]
+    },
+    "Purchase": {
+      "title": "Purchase",
+      "description": "Pedidos de compra e entrada de mercadorias.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "branchId": { "type": "string", "maxLength": 64 },
+        "supplierId": { "type": "string", "maxLength": 64 },
+        "supplierName": { "type": "string", "maxLength": 140 },
+        "invoiceNumber": { "type": "string", "maxLength": 60 },
+        "status": { "type": "string", "enum": ["PENDENTE", "RECEBIDA", "CANCELADA"] },
+        "items": { "type": "array" },
+        "totalAmount": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "receivedBy": { "type": "string", "maxLength": 128 },
+        "receivedAt": { "type": "string" },
+        "isDemo": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "branchId", "supplierId", "supplierName", "status", "items", "totalAmount", "createdBy", "isDemo", "createdAt", "updatedAt"]
+    },
+    "CashRegister": {
+      "title": "CashRegister",
+      "description": "Sessões de abertura, movimentação e fechamento de caixa.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "branchId": { "type": "string", "maxLength": 64 },
+        "operatorId": { "type": "string", "maxLength": 128 },
+        "operatorName": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["ABERTO", "FECHADO"] },
+        "openingBalance": { "type": "number" },
+        "closingBalanceDeclared": { "type": "number" },
+        "expectedBalance": { "type": "number" },
+        "difference": { "type": "number" },
+        "totalIn": { "type": "number" },
+        "totalOut": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 300 },
+        "openedAt": { "type": "string", "format": "date-time" },
+        "closedAt": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "branchId", "operatorId", "operatorName", "status", "openingBalance", "expectedBalance", "totalIn", "totalOut", "openedAt", "createdAt", "updatedAt"]
+    },
+    "CashMovement": {
+      "title": "CashMovement",
+      "description": "Lançamentos imutáveis de entradas, saídas, sangrias, reforços e estornos no caixa.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "branchId": { "type": "string", "maxLength": 64 },
+        "registerId": { "type": "string", "maxLength": 64 },
+        "type": { "type": "string", "enum": ["ENTRADA", "SAIDA", "SANGRIA", "REFORCO", "ESTORNO"] },
+        "paymentMethod": { "type": "string", "enum": ["DINHEIRO", "PIX", "DEBITO", "CREDITO", "TRANSFERENCIA"] },
+        "amount": { "type": "number" },
+        "description": { "type": "string", "maxLength": 240 },
+        "referenceId": { "type": "string", "maxLength": 64 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "userName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "branchId", "registerId", "type", "paymentMethod", "amount", "description", "userId", "userName", "createdAt"]
+    },
+    "Sale": {
+      "title": "Sale",
+      "description": "Vendas realizadas no PDV ou por canal de entrega/WhatsApp.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "branchId": { "type": "string", "maxLength": 64 },
+        "saleNumber": { "type": "string", "maxLength": 32 },
+        "channel": { "type": "string", "enum": ["PRESENCIAL", "ENTREGA", "WHATSAPP"] },
+        "customerId": { "type": "string", "maxLength": 64 },
+        "customerName": { "type": "string", "maxLength": 140 },
+        "customerSegment": { "type": "string", "enum": ["RESIDENCIAL", "COMERCIAL"] },
+        "sellerId": { "type": "string", "maxLength": 128 },
+        "sellerName": { "type": "string", "maxLength": 120 },
+        "registerId": { "type": "string", "maxLength": 64 },
+        "items": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "discount": { "type": "number" },
+        "deliveryFee": { "type": "number" },
+        "total": { "type": "number" },
+        "costTotal": { "type": "number" },
+        "payments": { "type": "array" },
+        "paymentStatus": { "type": "string", "enum": ["PAGO", "PENDENTE", "PARCIAL", "ESTORNADO"] },
+        "status": { "type": "string", "enum": ["CONFIRMADA", "CANCELADA"] },
+        "cancelReason": { "type": "string", "maxLength": 240 },
+        "cancelledBy": { "type": "string", "maxLength": 128 },
+        "cancelledAt": { "type": "string" },
+        "notes": { "type": "string", "maxLength": 300 },
+        "isDemo": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "branchId", "saleNumber", "channel", "customerName", "customerSegment", "sellerId", "sellerName", "items", "subtotal", "discount", "deliveryFee", "total", "costTotal", "payments", "paymentStatus", "status", "isDemo", "createdAt", "updatedAt"]
+    },
+    "DeliveryOrder": {
+      "title": "DeliveryOrder",
+      "description": "Ordens de entrega vinculadas às vendas e atribuídas a entregadores.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "branchId": { "type": "string", "maxLength": 64 },
+        "saleId": { "type": "string", "maxLength": 64 },
+        "saleNumber": { "type": "string", "maxLength": 32 },
+        "customerId": { "type": "string", "maxLength": 64 },
+        "customerName": { "type": "string", "maxLength": 140 },
+        "customerPhone": { "type": "string", "maxLength": 30 },
+        "address": { "type": "string", "maxLength": 220 },
+        "neighborhood": { "type": "string", "maxLength": 100 },
+        "city": { "type": "string", "maxLength": 80 },
+        "driverId": { "type": "string", "maxLength": 128 },
+        "driverName": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["AGUARDANDO", "EM_SEPARACAO", "PRONTO_DESPACHO", "SAIU_ENTREGA", "EM_ROTA", "ENTREGUE", "TENTATIVA_SEM_SUCESSO", "CANCELADO"] },
+        "itemsSummary": { "type": "string", "maxLength": 240 },
+        "totalAmount": { "type": "number" },
+        "locationConsent": { "type": "boolean" },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "proofNote": { "type": "string", "maxLength": 300 },
+        "receiverName": { "type": "string", "maxLength": 120 },
+        "isDemo": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "branchId", "saleId", "saleNumber", "customerName", "customerPhone", "address", "neighborhood", "city", "status", "itemsSummary", "totalAmount", "locationConsent", "isDemo", "createdAt", "updatedAt"]
+    },
+    "DeliveryEvent": {
+      "title": "DeliveryEvent",
+      "description": "Histórico imutável de ocorrências e status de entrega.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "branchId": { "type": "string", "maxLength": 64 },
+        "deliveryId": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "maxLength": 40 },
+        "note": { "type": "string", "maxLength": 240 },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "userId": { "type": "string", "maxLength": 128 },
+        "userName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "branchId", "deliveryId", "status", "note", "userId", "userName", "createdAt"]
+    },
+    "FinancialEntry": {
+      "title": "FinancialEntry",
+      "description": "Contas a pagar e contas a receber da unidade.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "branchId": { "type": "string", "maxLength": 64 },
+        "kind": { "type": "string", "enum": ["PAGAR", "RECEBER"] },
+        "category": { "type": "string", "enum": ["FORNECEDOR", "ALUGUEL", "ENERGIA", "AGUA", "COMBUSTIVEL", "MANUTENCAO", "VENDA_PRAZO", "OUTRAS_DESPESAS", "OUTRAS_RECEITAS"] },
+        "description": { "type": "string", "maxLength": 220 },
+        "counterpartyName": { "type": "string", "maxLength": 140 },
+        "referenceId": { "type": "string", "maxLength": 64 },
+        "amount": { "type": "number" },
+        "dueDate": { "type": "string", "maxLength": 20 },
+        "paidAt": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDENTE", "PAGO", "ATRASADO", "CANCELADO"] },
+        "paymentMethod": { "type": "string", "maxLength": 30 },
+        "cardFeeAmount": { "type": "number" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "isDemo": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "branchId", "kind", "category", "description", "counterpartyName", "amount", "dueDate", "status", "createdBy", "isDemo", "createdAt", "updatedAt"]
+    },
+    "FiscalDocument": {
+      "title": "FiscalDocument",
+      "description": "Documentos fiscais vinculados às operações (camada desacoplada, sem simulação de autorização SEFAZ).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "branchId": { "type": "string", "maxLength": 64 },
+        "saleId": { "type": "string", "maxLength": 64 },
+        "saleNumber": { "type": "string", "maxLength": 32 },
+        "model": { "type": "string", "enum": ["55", "65", "ENTRADA"] },
+        "environment": { "type": "string", "enum": ["HOMOLOGACAO", "PRODUCAO"] },
+        "status": { "type": "string", "enum": ["PENDENTE", "PROCESSANDO", "AUTORIZADO", "REJEITADO", "CANCELADO", "CONTINGENCIA"] },
+        "series": { "type": "string", "maxLength": 10 },
+        "number": { "type": "string", "maxLength": 20 },
+        "accessKey": { "type": "string", "maxLength": 60 },
+        "protocol": { "type": "string", "maxLength": 60 },
+        "totalAmount": { "type": "number" },
+        "rejectionReason": { "type": "string", "maxLength": 240 },
+        "providerName": { "type": "string", "maxLength": 80 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "isDemo": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "branchId", "saleId", "saleNumber", "model", "environment", "status", "totalAmount", "createdBy", "isDemo", "createdAt", "updatedAt"]
+    },
+    "MarketingCampaign": {
+      "title": "MarketingCampaign",
+      "description": "Campanhas e canais de aquisição de clientes (Google Ads, Meta Ads, WhatsApp, QR Code, Local).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "branchId": { "type": "string", "maxLength": 64 },
+        "name": { "type": "string", "maxLength": 120 },
+        "channel": { "type": "string", "enum": ["GOOGLE_ADS", "META_ADS", "WHATSAPP", "QR_CODE", "LOCAL"] },
+        "utmSource": { "type": "string", "maxLength": 80 },
+        "utmCampaign": { "type": "string", "maxLength": 80 },
+        "budget": { "type": "number" },
+        "leadsCount": { "type": "number" },
+        "convertedOrders": { "type": "number" },
+        "revenueGenerated": { "type": "number" },
+        "active": { "type": "boolean" },
+        "isDemo": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "branchId", "name", "channel", "budget", "leadsCount", "convertedOrders", "revenueGenerated", "active", "isDemo", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Registro imutável de auditoria de operações críticas no ERP.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "branchId": { "type": "string", "maxLength": 64 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "userName": { "type": "string", "maxLength": 120 },
+        "userRole": { "type": "string", "maxLength": 30 },
+        "operation": { "type": "string", "maxLength": 40 },
+        "tableName": { "type": "string", "maxLength": 60 },
+        "recordId": { "type": "string", "maxLength": 128 },
+        "beforeSummary": { "type": "string", "maxLength": 400 },
+        "afterSummary": { "type": "string", "maxLength": 400 },
+        "reason": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "branchId", "userId", "userName", "userRole", "operation", "tableName", "recordId", "reason", "createdAt"]
+    },
+    "FleetVehicle": {
+      "title": "FleetVehicle",
+      "description": "Veículos da frota de entrega GLP (motos, utilitários e caminhões).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "branchId": { "type": "string", "maxLength": 64 },
+        "plate": { "type": "string", "maxLength": 16 },
+        "model": { "type": "string", "maxLength": 100 },
+        "vehicleType": { "type": "string", "enum": ["MOTO", "UTILITARIO", "CAMINHAO_LEVE", "CAMINHAO", "CARRO"] },
+        "year": { "type": "number" },
+        "currentKm": { "type": "number" },
+        "capacityCylinders": { "type": "number" },
+        "driverId": { "type": "string", "maxLength": 128 },
+        "driverName": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["ATIVO", "EM_MANUTENCAO", "INATIVO"] },
+        "notes": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "branchId", "plate", "model", "vehicleType", "year", "currentKm", "capacityCylinders", "status", "createdAt", "updatedAt"]
+    },
+    "FleetLog": {
+      "title": "FleetLog",
+      "description": "Registros imutáveis de abastecimento, manutenção, pneus e documentação da frota.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "branchId": { "type": "string", "maxLength": 64 },
+        "vehicleId": { "type": "string", "maxLength": 64 },
+        "vehiclePlate": { "type": "string", "maxLength": 16 },
+        "logType": { "type": "string", "enum": ["ABASTECIMENTO", "MANUTENCAO", "TROCA_OLEO", "PNEUS", "DOCUMENTACAO"] },
+        "odometerKm": { "type": "number" },
+        "liters": { "type": "number" },
+        "costAmount": { "type": "number" },
+        "description": { "type": "string", "maxLength": 240 },
+        "supplierOrStation": { "type": "string", "maxLength": 120 },
+        "date": { "type": "string", "maxLength": 10 },
+        "financialEntryId": { "type": "string", "maxLength": 64 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "userName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "branchId", "vehicleId", "vehiclePlate", "logType", "odometerKm", "costAmount", "description", "supplierOrStation", "date", "userId", "userName", "createdAt"]
+    },
+    "DailySheet": {
+      "title": "DailySheet",
+      "description": "Folha Diária de fechamento operacional e financeiro do depósito (portaria, entregadores, estoque, comodato, despesas e lucro líquido).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "branchId": { "type": "string", "maxLength": 64 },
+        "date": { "type": "string", "maxLength": 10 },
+        "unitName": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["ABERTA", "FECHADA"] },
+        "portariaPrice": { "type": "number" },
+        "portariaP13Qty": { "type": "number" },
+        "portariaProfit": { "type": "number" },
+        "comodatoNotes": { "type": "string", "maxLength": 1000 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "stockLines": { "type": "array" },
+        "drivers": { "type": "array" },
+        "totalSalesAmount": { "type": "number" },
+        "totalGrossProfit": { "type": "number" },
+        "totalExpensesAmount": { "type": "number" },
+        "netDayProfit": { "type": "number" },
+        "closedById": { "type": "string", "maxLength": 128 },
+        "closedByName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "branchId", "date", "unitName", "status", "portariaPrice", "portariaP13Qty", "portariaProfit", "stockLines", "drivers", "totalSalesAmount", "totalGrossProfit", "totalExpensesAmount", "netDayProfit", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Perfis de funcionários e controle de acesso RBAC."
+    },
+    "/branches/{branchId}": {
+      "schema": { "$ref": "#/entities/BranchConfig" },
+      "description": "Configuração da unidade Vista Alegre Gás e dados fiscais."
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Catálogo de produtos GLP, acessórios e saldos de vasilhames."
+    },
+    "/stock_movements/{movementId}": {
+      "schema": { "$ref": "#/entities/StockMovement" },
+      "description": "Log imutável de entradas, saídas, ajustes e inventários."
+    },
+    "/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/Customer" },
+      "description": "Clientes residenciais e comerciais."
+    },
+    "/suppliers/{supplierId}": {
+      "schema": { "$ref": "#/entities/Supplier" },
+      "description": "Fornecedores e distribuidoras."
+    },
+    "/purchases/{purchaseId}": {
+      "schema": { "$ref": "#/entities/Purchase" },
+      "description": "Pedidos de compra e recebimentos."
+    },
+    "/cash_registers/{registerId}": {
+      "schema": { "$ref": "#/entities/CashRegister" },
+      "description": "Sessões de abertura e fechamento de caixa."
+    },
+    "/cash_movements/{movementId}": {
+      "schema": { "$ref": "#/entities/CashMovement" },
+      "description": "Movimentações de caixa (entradas, sangrias, reforços, estornos)."
+    },
+    "/sales/{saleId}": {
+      "schema": { "$ref": "#/entities/Sale" },
+      "description": "Vendas confirmadas e cancelamentos (sem exclusão)."
+    },
+    "/delivery_orders/{deliveryId}": {
+      "schema": { "$ref": "#/entities/DeliveryOrder" },
+      "description": "Central de despacho e entregas atribuídas por entregador."
+    },
+    "/delivery_events/{eventId}": {
+      "schema": { "$ref": "#/entities/DeliveryEvent" },
+      "description": "Eventos cronológicos e comprovantes de entrega."
+    },
+    "/financial_entries/{entryId}": {
+      "schema": { "$ref": "#/entities/FinancialEntry" },
+      "description": "Contas a pagar e a receber."
+    },
+    "/fiscal_documents/{docId}": {
+      "schema": { "$ref": "#/entities/FiscalDocument" },
+      "description": "Documentos fiscais NF-e / NFC-e em camada desacoplada."
+    },
+    "/marketing_campaigns/{campaignId}": {
+      "schema": { "$ref": "#/entities/MarketingCampaign" },
+      "description": "Campanhas e canais de aquisição."
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Logs imutáveis de auditoria do sistema."
+    },
+    "/fleet_vehicles/{vehicleId}": {
+      "schema": { "$ref": "#/entities/FleetVehicle" },
+      "description": "Cadastro e controle operacional de veículos da frota GLP."
+    },
+    "/fleet_logs/{logId}": {
+      "schema": { "$ref": "#/entities/FleetLog" },
+      "description": "Histórico imutável de abastecimentos e manutenções da frota."
+    },
+    "/daily_sheets/{sheetId}": {
+      "schema": { "$ref": "#/entities/DailySheet" },
+      "description": "Folha Diária de fechamento do depósito com acertos de entregadores, portaria e lucro líquido."
+    }
+  }
+}
